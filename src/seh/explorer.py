@@ -138,6 +138,22 @@ def brief(data):
             f"{s['nodes']} node(s) ({s['nodes_over']} over), {s['links']} link(s) ({s['links_over']} over), "
             f"{s['chains_met']} chain(s) met / {s['chains_missed']} missed (worst slack {s['worst_slack_ms']} ms)",
         ])
+    if "federation" in data:
+        fed = data["federation"]
+        lines.extend([
+            "", "## Federated cross-model analysis",
+            f"Federation digest {fed['federation_digest']} · {len(fed.get('subsystems', []))} subsystem(s) · "
+            f"{len(fed.get('quarantined_bindings', []))} quarantined binding(s)",
+        ])
+        if fed.get("budget_evaluation"):
+            be = fed["budget_evaluation"]
+            lines.append(f"Budget status: {be['status']} (analysis_digest={be['analysis_digest']})")
+        if fed.get("impact"):
+            imp = fed["impact"]
+            lines.append(
+                f"Impact source: {imp['changed_element_id']} ({imp['changed_model_id']}) · "
+                f"violated={sorted(imp['violated_requirements'])} · affected_variants={len(imp['affected_variants'])}"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -343,6 +359,86 @@ def snapshot(root, args):
         res_path = inside(root, args.resources)
         inputs[res_path] = res_path.read_bytes()
         data["codesign"] = codesign.evaluate(context, json.loads(inputs[res_path]))
+    mapping_arg = getattr(args, "mapping", None)
+    impact_elem_arg = getattr(args, "impact_element", None)
+    if cfg.subsystems or mapping_arg or impact_elem_arg:
+        from .backends import load_federated_bundle
+        from .federation_budgets import evaluate_federated_codesign
+        from .federation_impact import analyze_federated_impact
+
+        bundle = load_federated_bundle(root, workcopy=args.workcopy, records=records)
+        # Freeze mounted subsystem sources & boundary contracts into inputs
+        for mount in cfg.subsystems:
+            mount_path = inside(root, mount.entrypoint)
+            if mount_path.is_file():
+                inputs[mount_path] = mount_path.read_bytes()
+            elif mount_path.is_dir():
+                for sf in sorted(mount_path.rglob("*.sysml")):
+                    if sf.is_file():
+                        inputs[sf] = sf.read_bytes()
+            if mount.boundary_contract:
+                bc_path = inside(root, mount.boundary_contract)
+                if bc_path.is_file():
+                    inputs[bc_path] = bc_path.read_bytes()
+        budget_eval = None
+        if mapping_arg:
+            map_path = inside(root, mapping_arg)
+            inputs[map_path] = map_path.read_bytes()
+            if not getattr(args, "resources", None):
+                raise InspectionError("--mapping requires --resources")
+            study_spec = json.loads(inputs[inside(root, args.resources)])
+            map_spec = json.loads(inputs[map_path])
+            budget_spec = json.loads(inputs[inside(root, args.budgets)]) if getattr(args, "budgets", None) else None
+            var_digest = evidence.digest(json.loads(inputs[inside(root, args.variants)])) if getattr(args, "variants", None) else None
+            budget_eval = evaluate_federated_codesign(
+                bundle,
+                study_spec,
+                map_spec,
+                budget_spec=budget_spec,
+                evidence_digest=data["evidence_digest"],
+                variants_digest=var_digest,
+            )
+            if isinstance(budget_eval.get("codesign"), dict):
+                data["codesign"] = budget_eval["codesign"]
+        impact_eval = None
+        if impact_elem_arg:
+            impact_eval = analyze_federated_impact(
+                root,
+                impact_elem_arg,
+                workcopy=args.workcopy,
+                study_path=args.resources,
+                mapping_path=mapping_arg,
+                records_path=args.records,
+                variants_path=getattr(args, "variants", None),
+                budget_path=getattr(args, "budgets", None),
+            )
+        fed_bindings = [
+            r
+            for r in bundle.composed_graph.relations
+            if str(r.get("type", "")).startswith("Boundary") or r.get("provenance_kind") == "user_selected_link"
+        ]
+        sub_meta_by_mid = {m.model_id: m for m in cfg.subsystems}
+        data["federation"] = {
+            "schema_version": 1,
+            "model_digest": bundle.model_digest,
+            "federation_digest": bundle.federation_digest,
+            "analysis_digest": budget_eval["analysis_digest"] if budget_eval else None,
+            "subsystems": [
+                {
+                    "id": mid,
+                    "backend": sg.backend,
+                    "path": sub_meta_by_mid[mid].entrypoint if mid in sub_meta_by_mid else "",
+                    "model_digest": sg.model_digest,
+                    "elements": len(sg.elements),
+                }
+                for mid, sg in sorted(bundle.subsystem_graphs.items())
+            ],
+            "bindings": fed_bindings,
+            "quarantined_bindings": list(bundle.composed_graph.quarantined_bindings),
+            "budget_evaluation": budget_eval,
+            "impact": impact_eval,
+        }
+        data["federation_digest"] = bundle.federation_digest
     if getattr(args,"deployment",False):
         from .deployment import review as review_deployment
         if not args.workcopy:
@@ -399,6 +495,8 @@ def generate(root, args):
             write_json(stage / "quality-report.json", data["quality"])
         if "codesign" in data:
             write_json(stage / "codesign-report.json", data["codesign"])
+        if "federation" in data:
+            write_json(stage / "federation-report.json", data["federation"])
         if "budgets" in data:
             write_json(stage/"budget-report.json", data["budgets"])
         if "deployment" in data:
@@ -427,6 +525,11 @@ def generate(root, args):
                 or evidence.model_context(root, args.workcopy)["base_digest"] != data["model_digest"]
                 or (getattr(args, "records", None) and guided.read_records(root, args.records, args.workcopy) != records)):
             raise InspectionError("Inputs changed during generation")
+        if "federation" in data:
+            from .backends import load_federated_bundle
+            cur_fed = load_federated_bundle(root, workcopy=args.workcopy, records=records)
+            if cur_fed.federation_digest != data["federation"]["federation_digest"]:
+                raise InspectionError("Federated inputs changed during generation")
         stage.rename(output)
     gaps = sum(len(data[k]) for k in ("issues", "gaps", "unresolved_references"))
     passed = (not args.strict or gaps == 0) and (not args.require_verified or data["behavioral_verification"] == "passed")
@@ -442,6 +545,7 @@ def generate(root, args):
                 codesign_worst_slack_ms=data["codesign"]["summary"]["worst_slack_ms"] if "codesign" in data else None,
                 active_requirements=len(data["traces"]), four_layer_requirements=sum(t["all_layers"] for t in data["traces"]),
                 model_digest=data["model_digest"], evidence_digest=data["evidence_digest"],
+                federation_digest=data.get("federation_digest"),
                 elements=len(data["elements"]), relations=len(data["relations"]),
                 explorer=(output / "index.html").relative_to(root).as_posix(),
                 brief=(output / "codex-brief.md").relative_to(root).as_posix(),

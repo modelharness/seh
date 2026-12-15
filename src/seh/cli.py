@@ -172,6 +172,8 @@ def main(argv=None) -> int:
             sub.add_argument("--trade-offs", type=Path, help="Variant options and stakeholder preferences for --budgets")
             sub.add_argument("--budgets", type=Path, help="Engineering budget study for --variants (or standalone v2)")
             sub.add_argument("--resources", type=Path, help="Graph-bound HW/SW co-design resource study JSON")
+            sub.add_argument("--mapping", type=Path, help="Opt-in cross-boundary federated budget mapping JSON")
+            sub.add_argument("--impact-element", help="Optional element ID to run bidirectional federated impact analysis")
             sub.add_argument("--deployment",action="store_true",help="Verify the deployed workcopy against its frozen host plan")
             sub.add_argument("--variants", type=Path, help="Revision-bound product family manifest")
             sub.add_argument("--native-report", type=Path, help="Current native comparison for this workcopy")
@@ -285,12 +287,27 @@ def main(argv=None) -> int:
     lint_cmd.add_argument("--json", action="store_true")
     cd_cmd = commands.add_parser("codesign", help="Run graph-bound HW/SW co-design rollups (node load, link bandwidth, latency chains)")
     cd_cmd.add_argument("--study", type=Path, required=True, help="Resource study JSON bound to Capella PA UUIDs")
+    cd_cmd.add_argument("--mapping", type=Path, help="Optional cross-boundary SysML v2 -> Capella budget mapping JSON")
+    cd_cmd.add_argument("--budget", type=Path, help="Optional parametric v2 budget JSON for reconciliation with --mapping")
+    cd_cmd.add_argument("--records", type=Path, help="Optional evidence JSON bound into federated analysis_digest")
+    cd_cmd.add_argument("--variants", type=Path, help="Optional variants JSON bound into federated analysis_digest")
     cd_cmd.add_argument("--workcopy")
     cd_cmd.add_argument("--fail-on", choices=("none", "error", "warning"), default="error")
     cd_cmd.add_argument("--format", choices=("text", "json", "markdown"), default="text")
     cd_cmd.add_argument("--output", type=Path)
     cd_cmd.add_argument("--project-root", type=Path)
     cd_cmd.add_argument("--json", action="store_true")
+    fi_cmd = commands.add_parser("federated-impact", help="Trace bidirectional cross-model change impact, witness paths, and affected variants")
+    fi_cmd.add_argument("element", help="Changed Capella UUID or SysML v2 element ID")
+    fi_cmd.add_argument("--study", type=Path, help="Resource study JSON for cross-boundary budget impact")
+    fi_cmd.add_argument("--mapping", type=Path, help="Cross-boundary budget mapping JSON")
+    fi_cmd.add_argument("--records", type=Path, help="Evidence JSON for requirement and criterion impact")
+    fi_cmd.add_argument("--variants", type=Path, help="Product variants JSON for affected/unaffected variant breakdown")
+    fi_cmd.add_argument("--budget", type=Path, help="Optional parametric v2 budget JSON for reconciliation")
+    fi_cmd.add_argument("--depth", type=int, default=6)
+    fi_cmd.add_argument("--workcopy")
+    fi_cmd.add_argument("--project-root", type=Path)
+    fi_cmd.add_argument("--json", action="store_true")
     alt_cmd = commands.add_parser("compare-alternatives", help="Simulate and compare 2+ candidate proposals in ephemeral workspaces")
     alt_cmd.add_argument("--records", type=Path, required=True)
     alt_cmd.add_argument("--proposal", action="append", required=True, help="Repeat as LABEL=PATH or PATH for each candidate proposal (min 2)")
@@ -478,21 +495,40 @@ def main(argv=None) -> int:
                 print(rendered)
             return 1 if report.get("passed") is False else 0
         elif args.command == "codesign":
-            from . import codesign
+            from . import codesign, federation_budgets
             from .inspection import inside
-            report = codesign.evaluate_project(
-                root,
-                args.study,
-                workcopy=args.workcopy,
-                fail_on=args.fail_on,
-            )
-            fmt = "json" if args.json else args.format
-            if fmt == "markdown":
-                rendered = codesign.format_markdown(report)
-            elif fmt == "json":
-                rendered = json.dumps(report, indent=2, ensure_ascii=True, sort_keys=True)
+            if args.mapping:
+                report = federation_budgets.evaluate_federated_project(
+                    root,
+                    args.study,
+                    args.mapping,
+                    workcopy=args.workcopy,
+                    records_path=args.records,
+                    budget_path=args.budget,
+                    variants_path=args.variants,
+                    fail_on=args.fail_on,
+                )
+                fmt = "json" if args.json else args.format
+                if fmt == "markdown":
+                    rendered = federation_budgets.format_markdown(report)
+                elif fmt == "json":
+                    rendered = json.dumps(report, indent=2, ensure_ascii=True, sort_keys=True)
+                else:
+                    rendered = federation_budgets.format_text(report)
             else:
-                rendered = codesign.format_text(report)
+                report = codesign.evaluate_project(
+                    root,
+                    args.study,
+                    workcopy=args.workcopy,
+                    fail_on=args.fail_on,
+                )
+                fmt = "json" if args.json else args.format
+                if fmt == "markdown":
+                    rendered = codesign.format_markdown(report)
+                elif fmt == "json":
+                    rendered = json.dumps(report, indent=2, ensure_ascii=True, sort_keys=True)
+                else:
+                    rendered = codesign.format_text(report)
             if args.output:
                 out_path = inside(root, str(args.output))
                 out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -500,11 +536,24 @@ def main(argv=None) -> int:
                 if fmt == "json":
                     print(json.dumps({**report, "output": out_path.relative_to(root).as_posix()}, indent=2, ensure_ascii=True, sort_keys=True))
                 else:
-                    print(codesign.format_text(report))
+                    print(federation_budgets.format_text(report) if args.mapping else codesign.format_text(report))
                     print(f"Wrote {fmt} report: {out_path.relative_to(root).as_posix()}")
             else:
                 print(rendered)
             return 1 if report.get("passed") is False else 0
+        elif args.command == "federated-impact":
+            from . import federation_impact
+            report = federation_impact.analyze_federated_impact(
+                root,
+                args.element,
+                workcopy=args.workcopy,
+                study_path=args.study,
+                mapping_path=args.mapping,
+                records_path=args.records,
+                variants_path=args.variants,
+                budget_path=args.budget,
+                max_depth=args.depth,
+            )
         elif args.command == "lint":
             from . import linter
             from .inspection import inside

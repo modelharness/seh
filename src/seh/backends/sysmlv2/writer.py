@@ -44,6 +44,7 @@ SUPPORTED_ACTIONS: frozenset[str] = frozenset(
         "add_port",
         "add_item",
         "add_attribute",
+        "set_attribute",
         "add_allocation",
         "add_flow",
         "add_requirement",
@@ -60,6 +61,7 @@ _REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "add_port": ("parent_id", "name"),
     "add_item": ("parent_id", "name"),
     "add_attribute": ("parent_id", "name", "value"),
+    "set_attribute": ("target_id", "attribute", "expected_prior_value", "new_value"),
     "add_allocation": ("parent_id", "source_id", "target_id"),
     "add_flow": ("parent_id", "source_id", "target_id"),
     "add_requirement": ("parent_id", "name"),
@@ -296,7 +298,12 @@ def validate_sysmlv2_proposal(
                                 f"{op_id}: target lacks explicit requirement-to-model link: {val} for {rid}"
                             )
 
-        if action == "rename_element":
+        if action == "set_attribute":
+            if "expected_prior_value" not in op:
+                errors.append(f"{op_id}: set_attribute requires explicit 'expected_prior_value'")
+            if "new_value" not in op:
+                errors.append(f"{op_id}: set_attribute requires explicit 'new_value'")
+        elif action == "rename_element":
             tid = op.get("target_id")
             if isinstance(tid, str) and tid in nodes:
                 node_info = nodes[tid]
@@ -330,6 +337,13 @@ def _render_operation(
     action = str(op.get("action", ""))
     if action not in SUPPORTED_ACTIONS:
         raise InspectionError(f"Unsupported SysML v2 operation action: '{action}'")
+
+    if action == "set_attribute":
+        target_id = resolve_ref_id(op.get("target_id"))
+        sym = resolved.symbols.get(target_id)
+        if sym is None:
+            raise InspectionError(f"Unknown SysML v2 target_id for set_attribute: '{op.get('target_id')}'")
+        return sym, [], None
 
     if action == "rename_element":
         target_id = resolve_ref_id(op.get("target_id"))
@@ -532,6 +546,51 @@ def _perform_token_exact_rename(
         fpath.write_bytes(_apply_span_replacements(raw, edits).encode("utf-8"))
 
 
+def _perform_set_attribute(
+    project_dir: Path,
+    target_sym: SymbolEntry,
+    *,
+    attr_name: str,
+    expected_prior_value: Any,
+    expected_unit: str | None,
+    new_value: Any,
+    new_unit: str | None,
+) -> None:
+    """Surgically update one numeric/typed attribute node after verifying prior value and unit."""
+    attr_nodes = [
+        child
+        for child in target_sym.node.children
+        if child.kind == "attribute" and not child.is_definition and child.name == attr_name
+    ]
+    if not attr_nodes:
+        raise InspectionError(
+            f"Attribute '{attr_name}' not found on SysML v2 element '{target_sym.id}' ({target_sym.qualified_name})"
+        )
+    if len(attr_nodes) > 1:
+        raise InspectionError(
+            f"Ambiguous attribute '{attr_name}' declared {len(attr_nodes)} times on '{target_sym.id}'"
+        )
+    anode = attr_nodes[0]
+    if anode.value != expected_prior_value:
+        raise InspectionError(
+            f"Prior value mismatch on '{target_sym.id}.{attr_name}': "
+            f"expected {expected_prior_value!r}, found {anode.value!r}"
+        )
+    if expected_unit is not None and anode.unit != expected_unit:
+        raise InspectionError(
+            f"Prior unit mismatch on '{target_sym.id}.{attr_name}': "
+            f"expected {expected_unit!r}, found {anode.unit!r}"
+        )
+    effective_unit = new_unit if new_unit is not None else anode.unit
+    type_clause = f" : {anode.typed_by[0]}" if anode.typed_by else ""
+    replacement = f"attribute {_ident(attr_name)}{type_clause} = {_format_value(new_value, effective_unit)};"
+
+    fpath = project_dir / anode.span.file
+    raw = fpath.read_bytes().decode("utf-8")
+    patched = _apply_span_replacements(raw, [(anode.span.start, anode.span.end, replacement)])
+    fpath.write_bytes(patched.encode("utf-8"))
+
+
 def apply_sysmlv2_proposal(
     root: Path,
     records: dict[str, Any] | None,
@@ -627,7 +686,18 @@ def apply_sysmlv2_proposal(
             )
 
             rel_file = target_sym.node.span.file
-            if rename_to is not None:
+            if action == "set_attribute":
+                _perform_set_attribute(
+                    project_dir,
+                    target_sym,
+                    attr_name=str(op["attribute"]),
+                    expected_prior_value=op["expected_prior_value"],
+                    expected_unit=op.get("expected_unit"),
+                    new_value=op["new_value"],
+                    new_unit=op.get("unit"),
+                )
+                result_id = target_sym.id
+            elif rename_to is not None:
                 _perform_token_exact_rename(
                     project_dir,
                     current_resolved,
@@ -666,10 +736,25 @@ def apply_sysmlv2_proposal(
         for outcome in outcomes:
             act = outcome["action"]
             oid = outcome["id"]
-            if act in _ELEMENT_CREATING_ACTIONS or act == "rename_element":
+            if act in _ELEMENT_CREATING_ACTIONS or act in ("rename_element", "set_attribute"):
                 if oid not in after_resolved.symbols:
                     raise InspectionError(
                         f"Outcome '{outcome['operation']}' ({act}) element ID '{oid}' did not resolve on reload"
+                    )
+        for op in proposal["operations"]:
+            if op.get("action") == "set_attribute":
+                tid = str(op["target_id"])
+                aname = str(op["attribute"])
+                reloaded_sym = after_resolved.symbols.get(tid)
+                if reloaded_sym is None or reloaded_sym.attributes.get(aname) != op["new_value"]:
+                    raise InspectionError(
+                        f"set_attribute reload check failed on '{tid}.{aname}': expected {op['new_value']!r}"
+                    )
+                expected_new_unit = op.get("unit") if op.get("unit") is not None else op.get("expected_unit")
+                if expected_new_unit is not None and reloaded_sym.units.get(aname) != expected_new_unit:
+                    raise InspectionError(
+                        f"set_attribute unit reload check failed on '{tid}.{aname}': "
+                        f"expected unit {expected_new_unit!r}, got {reloaded_sym.units.get(aname)!r}"
                     )
 
         after_hashes = hashes(project_dir)

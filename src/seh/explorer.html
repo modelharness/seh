@@ -213,6 +213,7 @@ const layers=isSysML?{SYSML:"SysML v2 model"}:{OA:"Operational analysis",SA:"Sys
 if(!isSysML&&Object.values(nodes).some(n=>!n.layer||n.layer==="SYSML"))layers.SYSML="SysML v2 subsystem";
 const pages=["Overview","Traceability","Graph","Diff","Quality","Structure","Realizations","Interfaces","Deployment","Capabilities","Scenarios","State machines","Verification","Review"];
 if(data.codesign)pages.splice(pages.indexOf("Quality")+1,0,"Co-design");
+if(data.federation)pages.splice(pages.indexOf(data.codesign?"Co-design":"Quality")+1,0,"Federation");
 const records=new Map(Object.values(evidence).filter(Array.isArray).flat().map(r=>[r.id,r]));
 const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 const all=Object.values(nodes).sort((a,b)=>a.name.localeCompare(b.name));
@@ -231,7 +232,7 @@ $("h1").textContent=data.project;
 document.title=data.project+" · SEH";
 $("#revision").textContent=data.workcopy?"Workcopy · "+data.workcopy:"Reference snapshot";
 $("#digest").textContent=data.model_digest.slice(0,12);
-$("#revisions").textContent="Model "+data.model_digest+" · Evidence "+data.evidence_digest;
+$("#revisions").textContent="Model "+data.model_digest+" · Evidence "+data.evidence_digest+(data.federation_digest?" · Federation "+data.federation_digest:"");
 
 $("#checks").textContent="Native comparison · "+data.native_capella_validation.replaceAll("_"," ")+" · Supplied tests · "+data.behavioral_verification.replaceAll("_"," ");
 const {scenarios,machines,capabilities}=data.views;
@@ -1609,10 +1610,94 @@ function codesignView(){
       ${cd.findings.length?`<h3>Findings · ${cd.counts.total}</h3><div class="scroll"><table class="family"><thead><tr><th>Severity</th><th>Code</th><th>Element</th><th>Finding &amp; remediation</th></tr></thead><tbody>${findRows}</tbody></table></div>`:empty("All node capacities, link bandwidths, and latency chains are within limits.")}
       <details class="line"><summary>Calculation method</summary><p class="sub">${esc(cd.method)}</p></details></section>${sugHtml}`;
 }
+function federationView(){
+    const fed=data.federation;
+    if(!fed)return `<section><h2>Federated cross-model analysis</h2>${empty("No mounted SysML v2 subsystems or federated mappings in this snapshot.")}</section>`;
+    const be=fed.budget_evaluation||null;
+    const imp=fed.impact||null;
+    const stTag=st=>`<span class="qsev sev-${st==="failed"||st==="missed"||st==="over"||st==="blocked_by_boundary_contract"||st==="indeterminate"||st==="unknown"?"error":st==="reserve"||st==="warning"?"warning":"info"}">${esc(st)}</span>`;
+    const subRows=(fed.subsystems||[]).map(s=>`<tr><th scope="row"><code>${esc(s.id)}</code></th><td>${esc(s.backend)}</td><td><code>${esc(s.path)}</code></td><td>${s.elements}</td><td><code>${esc(s.model_digest.slice(0,16))}</code></td></tr>`).join("");
+    const bindRows=(fed.bindings||[]).map(b=>`<tr><th scope="row"><code>${esc(b.id)}</code></th><td>${esc(b.type)}</td><td><code>${esc(b.source)}</code></td><td><code>${esc(b.target)}</code></td><td>${esc(b.name||"")}</td><td>${esc(b.provenance_kind||"user_selected_link")}</td></tr>`).join("");
+    const qRows=(fed.quarantined_bindings||[]).map(q=>`<tr><th scope="row"><code>${esc(q.binding_id)}</code></th><td><span class="qsev sev-error">${esc(q.code)}</span></td><td><code>${esc(q.source_endpoint||"")}</code> → <code>${esc(q.target_endpoint||"")}</code></td><td>${esc(q.message)}</td></tr>`).join("");
+    let contribHtml="", chainHtml="", recHtml="";
+    if(be){
+        const cRows=(be.contributions||[]).flatMap(m=>(m.contributions||[]).map(c=>`<tr>
+          <th scope="row"><code>${esc(m.id)}</code></th>
+          <td>${nodes[m.system_element_id]?button(m.system_element_id):`<code>${esc(m.system_element_id)}</code>`}</td>
+          <td><code>${esc(c.model_id)}</code></td>
+          <td><code>${esc(c.element_id)}</code>.${esc(c.field)}</td>
+          <td>${c.raw_value!=null?esc(c.raw_value)+" "+esc(c.unit||c.raw_unit||""):"unknown"}</td>
+          <td>${c.converted_value!=null?bfmt(c.converted_value)+" "+esc(m.target_unit):"unknown"}</td>
+          <td>${esc(m.mode)} · ${esc(m.scope)}</td>
+          <td><code>${esc((c.source_digest||"").slice(0,12))}</code></td>
+          <td>${stTag(m.status)}</td></tr>`)).join("");
+        contribHtml=`<h3>Cross-boundary budget contributions</h3>
+          <div class="scroll"><table class="family"><thead><tr>
+            <th scope="col">Mapping</th><th scope="col">Capella Target</th><th scope="col">Source Model</th>
+            <th scope="col">Source Element &amp; Field</th><th scope="col">Raw Input</th><th scope="col">Converted</th>
+            <th scope="col">Mode &amp; Scope</th><th scope="col">Source Digest</th><th scope="col">Status</th>
+          </tr></thead><tbody>${cRows}</tbody></table></div>`;
+        if(be.codesign&&be.codesign.chains){
+            const chRows=Object.entries(be.codesign.chains).map(([cid,ch])=>`<tr>
+              <th scope="row"><code>${esc(cid)}</code><br><small class="sub">${esc(ch.label||"")}</small></th>
+              <td>${ch.total_ms!=null?bfmt(ch.total_ms)+" ms":"unknown"}</td>
+              <td>${ch.deadline_ms!=null?bfmt(ch.deadline_ms)+" ms":"—"}</td>
+              <td class="${ch.status==="missed"||ch.status==="unknown"?"miss":""}"><b>${ch.slack_ms!=null?(ch.slack_ms>0?"+":"")+bfmt(ch.slack_ms)+" ms":"unknown"}</b></td>
+              <td>${stTag(ch.status)}</td>
+              <td>${(ch.requirement_ids||[]).map(r=>jump("Traceability",r,r)).join(" ")}</td></tr>`).join("");
+            chainHtml=`<h3>Federated latency chains &amp; margins</h3>
+              <div class="scroll"><table class="family"><thead><tr>
+                <th scope="col">Chain</th><th scope="col">End-to-End</th><th scope="col">Deadline</th>
+                <th scope="col">Margin</th><th scope="col">Status</th><th scope="col">Requirements</th>
+              </tr></thead><tbody>${chRows}</tbody></table></div>`;
+        }
+        if(be.reconciliation&&be.reconciliation.length){
+            const rRows=be.reconciliation.map(r=>`<tr><th scope="row">${esc(r.mode)}</th><td><code>${esc(r.chain)}</code></td><td>${bfmt(r.parametric_ms)} ms</td><td>${r.federated_graph_ms!=null?bfmt(r.federated_graph_ms)+" ms":"unknown"}</td><td>${r.delta_ms!=null?bfmt(r.delta_ms)+" ms":"—"}</td><td>${stTag(r.status)}</td></tr>`).join("");
+            recHtml=`<h3>Graph vs. parametric reconciliation</h3>
+              <div class="scroll"><table class="family"><thead><tr>
+                <th scope="col">Mode</th><th scope="col">Chain</th><th scope="col">Parametric</th><th scope="col">Federated Graph</th><th scope="col">Delta</th><th scope="col">Status</th>
+              </tr></thead><tbody>${rRows}</tbody></table></div>`;
+        }
+    }
+    let impHtml="";
+    if(imp){
+        const wpRows=(imp.witness_paths||[]).flatMap(wp=>wp.steps.map((st,i)=>`<tr>
+          <th scope="row">${i+1}</th>
+          <td><code>${esc(st.from)}</code> (${esc(st.from_model)})</td>
+          <td><code>${esc(st.relation_type)}</code> · ${esc(st.direction)}<br><small class="sub">${esc(st.provenance_kind)} · ${esc(st.relation_id)}</small></td>
+          <td><code>${esc(st.to)}</code> (${esc(st.to_model)})</td></tr>`)).join("");
+        const vRows=[
+          ...(imp.affected_variants||[]).map(v=>`<tr><th scope="row">${esc(v.variant_name)} (<code>${esc(v.variant_id)}</code>)</th><td><span class="qsev sev-error">affected</span></td><td>${esc((v.affected_modes||[]).join(", "))}</td><td>${esc((v.retained_unaffected_modes||[]).join(", ")||"none")}</td><td>${esc(v.reason)}</td></tr>`),
+          ...(imp.unaffected_variants||[]).map(v=>`<tr><th scope="row">${esc(v.variant_name)} (<code>${esc(v.variant_id)}</code>)</th><td><span class="qsev sev-info">unaffected</span></td><td>none</td><td>${esc((v.modes||[]).join(", ")||"—")}</td><td>${esc(v.reason)}</td></tr>`)
+        ].join("");
+        const violReqs=Object.entries(imp.violated_requirements||{}).map(([rid,reasons])=>`<li><b>${esc(rid)}</b>: ${esc(reasons.join("; "))}</li>`).join("");
+        impHtml=`<h3>Cross-model change impact &amp; witness paths</h3>
+          <p class="sub">Changed element: <code>${esc(imp.changed_element_id)}</code> (${esc(imp.changed_model_id)}) · Impacted modes: <b>${esc((imp.impacted_modes||[]).join(", ")||"none")}</b> · ${esc(imp.evidence_separation_note||"")}</p>
+          ${violReqs?`<div class="diffcard rem"><b>Predicted requirement violations</b><ul>${violReqs}</ul></div>`:""}
+          ${wpRows?`<div class="scroll"><table class="family"><thead><tr>
+            <th scope="col">Hop</th><th scope="col">From Element</th><th scope="col">Typed Relationship &amp; Provenance</th><th scope="col">To Element</th>
+          </tr></thead><tbody>${wpRows}</tbody></table></div>`:empty("No cross-model witness paths recorded.")}
+          ${vRows?`<h3>Product variant impact breakdown</h3><div class="scroll"><table class="family"><thead><tr>
+            <th scope="col">Variant</th><th scope="col">Impact</th><th scope="col">Affected Modes</th><th scope="col">Retained Unaffected Modes</th><th scope="col">Rationale</th>
+          </tr></thead><tbody>${vRows}</tbody></table></div>`:""}`;
+    }
+    return `<section><div class="row spread"><h2>Federated cross-model analysis</h2><button class="mini" id="fedDownload">Download federation JSON</button></div>
+      <div class="diffkpis">
+        <div class="diffkpi"><small>Federation Digest</small><strong><code>${esc((fed.federation_digest||"").slice(0,12))}</code></strong><small>Root ${esc((fed.model_digest||"").slice(0,12))}</small></div>
+        <div class="diffkpi ${(fed.quarantined_bindings||[]).length?"rem":"add"}"><small>Subsystems &amp; Contracts</small><strong>${(fed.subsystems||[]).length} sub · ${(fed.bindings||[]).length} bind</strong><small>${(fed.quarantined_bindings||[]).length} quarantined</small></div>
+        <div class="diffkpi ${be?(be.passed?"add":"rem"):""}"><small>Federated Budgets</small><strong>${be?esc(be.status):"not evaluated"}</strong><small>${fed.analysis_digest?"Analysis "+esc(fed.analysis_digest.slice(0,12)):"supply --mapping"}</small></div>
+      </div>
+      <h3>Mounted subsystems</h3>
+      <div class="scroll"><table class="family"><thead><tr><th scope="col">Subsystem ID</th><th scope="col">Backend</th><th scope="col">Path</th><th scope="col">Elements</th><th scope="col">Model Digest</th></tr></thead><tbody>${subRows}</tbody></table></div>
+      ${qRows?`<h3>Quarantined boundary contracts</h3><div class="scroll"><table class="family"><thead><tr><th scope="col">Binding ID</th><th scope="col">Rule</th><th scope="col">Endpoints</th><th scope="col">Failure Reason</th></tr></thead><tbody>${qRows}</tbody></table></div>`:""}
+      <h3>Active boundary bindings</h3>
+      ${bindRows?`<div class="scroll"><table class="family"><thead><tr><th scope="col">Binding ID</th><th scope="col">Kind</th><th scope="col">Source</th><th scope="col">Target</th><th scope="col">Name</th><th scope="col">Provenance</th></tr></thead><tbody>${bindRows}</tbody></table></div>`:empty("No active boundary bindings.")}
+      ${contribHtml}${chainHtml}${recHtml}${impHtml}</section>`;
+}
 function render(){
     $("nav").innerHTML=pages.map(p=>`<button aria-current="${p===page}" data-page="${p}">${p}</button>`).join("");
     $("#intake").hidden=page!=="New need";
-    const views={"Trade study":tradeView,"Budgets":budgetView,"Variants":variantView,"Overview":overview,"Traceability":traces,"Graph":graphView,"Diff":diffView,"Quality":qualityView,"Co-design":codesignView,"Verification":verificationView,"Review":()=>nativeView()+reviewPacketView()+review(),"New need":()=>""};
+    const views={"Trade study":tradeView,"Budgets":budgetView,"Variants":variantView,"Overview":overview,"Traceability":traces,"Graph":graphView,"Diff":diffView,"Quality":qualityView,"Co-design":codesignView,"Federation":federationView,"Verification":verificationView,"Review":()=>nativeView()+reviewPacketView()+review(),"New need":()=>""};
     $("#view").innerHTML=catalog[page]?viewpoint():(views[page]||browse)();
     if($("#results"))results();
     if(page==="Graph"&&$("#traceSvg"))fitGraph();
@@ -1698,6 +1783,11 @@ document.addEventListener("click",event=>{
         const a=document.createElement("a");
         a.href=URL.createObjectURL(new Blob([JSON.stringify(data.codesign,null,2)],{type:"application/json"}));
         a.download="codesign-report.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);return;
+    }
+    if(b.id==="fedDownload"&&data.federation){
+        const a=document.createElement("a");
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(data.federation,null,2)],{type:"application/json"}));
+        a.download="federation-report.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);return;
     }
     if(d.product||d.mode||d.export){variantAction(d);return}
     if(d.flow){layer="";kind="";query=d.flow;render();return}
