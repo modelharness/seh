@@ -1299,21 +1299,27 @@ function buildTraceGraph(){
 }
 function connectedSubgraph(g,seed){
     if(!seed||!g.nodeMap.has(seed))return {nodes:null,edges:null};
-    const adj=new Map();
+    const fwd=new Map(),rev=new Map();
     g.edges.forEach((e,i)=>{
-        if(!adj.has(e.src))adj.set(e.src,[]);
-        if(!adj.has(e.tgt))adj.set(e.tgt,[]);
-        adj.get(e.src).push([e.tgt,i]);
-        adj.get(e.tgt).push([e.src,i]);
+        if(!fwd.has(e.src))fwd.set(e.src,[]);
+        if(!rev.has(e.tgt))rev.set(e.tgt,[]);
+        fwd.get(e.src).push([e.tgt,i]);
+        rev.get(e.tgt).push([e.src,i]);
     });
-    const vis=new Set([seed]),eVis=new Set(),q=[seed];
-    while(q.length){
-        const cur=q.shift();
-        for(const [nb,ei] of (adj.get(cur)||[])){
-            eVis.add(ei);
-            if(!vis.has(nb)){vis.add(nb);q.push(nb);}
+    const vis=new Set([seed]),eVis=new Set();
+    const walk=(adj)=>{
+        const seen=new Set([seed]),q=[seed];
+        while(q.length){
+            const cur=q.shift();
+            for(const [nb,ei] of (adj.get(cur)||[])){
+                eVis.add(ei);
+                vis.add(nb);
+                if(!seen.has(nb)){seen.add(nb);q.push(nb);}
+            }
         }
-    }
+    };
+    walk(fwd);
+    walk(rev);
     return {nodes:vis,edges:eVis};
 }
 function renderGraphSvg(g){

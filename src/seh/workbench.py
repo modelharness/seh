@@ -1,10 +1,13 @@
 """Review a frozen Explorer snapshot and preview bounded proposals on copies."""
 import argparse
 import copy
+import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
+import socket
+import sys
 from threading import Lock
 import tomllib
 from typing import Any
@@ -214,7 +217,25 @@ def server(root, args):
                 return
             self.reply(200, json.dumps(result).encode())
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    class _WorkbenchHTTPServer(ThreadingHTTPServer):
+        # On Windows, SO_REUSEADDR allows a second process to bind an already-active port
+        # and silently route browser requests to the older server. Enforce exclusive binding.
+        allow_reuse_address = sys.platform != "win32"
+
+        def server_bind(self):
+            if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+    try:
+        httpd = _WorkbenchHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError as error:
+        if error.errno in (errno.EADDRINUSE, 10048, 10013):
+            raise InspectionError(
+                f"Port {args.port} is already in use (another 'seh serve' may be running). "
+                "Stop the other server or pass --port <other-port>."
+            ) from error
+        raise
     host = f"127.0.0.1:{httpd.server_port}"
     return httpd
 

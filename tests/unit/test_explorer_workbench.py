@@ -171,8 +171,8 @@ def test_explorer_workbench_js_syntax_graph_diff_and_review_packet(tmp_path: Pat
             fn_psquote.group(0),
             fn_cmd.group(0),
             """
-// 1. Test connectedSubgraph isolates REQ-1 end-to-end chain from REQ-2 branch
-const nodesArr = ["req:R1","oa1","sa1","la1","pa1","host:h1","ver:v1","req:R2","oa2"];
+// 1. Test connectedSubgraph isolates REQ-1 end-to-end chain even when REQ-2 shares the same host:h1 hub!
+const nodesArr = ["req:R1","oa1","sa1","la1","pa1","host:h1","ver:v1","req:R2","oa2","pa2"];
 const g = {
   nodeMap: new Map(nodesArr.map(id => [id, {id}])),
   edges: [
@@ -183,9 +183,13 @@ const g = {
     {src:"pa1", tgt:"host:h1"},
     {src:"pa1", tgt:"ver:v1"},
     {src:"req:R2", tgt:"oa2"},
+    {src:"oa2", tgt:"pa2"},
+    {src:"pa2", tgt:"host:h1"},
   ]
 };
 const hl = connectedSubgraph(g, "req:R1");
+const hlMid = connectedSubgraph(g, "pa1");
+const hlHost = connectedSubgraph(g, "host:h1");
 
 // 2. Test computeClientDiff
 const d = computeClientDiff(
@@ -207,6 +211,8 @@ const cmd = buildReviewCommand();
 console.log(JSON.stringify({
   hlNodes: [...hl.nodes].sort(),
   hlEdgeCount: hl.edges.size,
+  hlMidNodes: [...hlMid.nodes].sort(),
+  hlHostHasBoth: hlHost.nodes.has("pa1") && hlHost.nodes.has("pa2"),
   diffSummary: d.summary,
   modChange: d.modified_elements[0].changes.name,
   cmd
@@ -218,6 +224,8 @@ console.log(JSON.stringify({
     out = json.loads(res.stdout)
     assert out["hlNodes"] == ["host:h1", "la1", "oa1", "pa1", "req:R1", "sa1", "ver:v1"]
     assert out["hlEdgeCount"] == 6
+    assert out["hlMidNodes"] == ["host:h1", "la1", "oa1", "pa1", "req:R1", "sa1", "ver:v1"]
+    assert out["hlHostHasBoth"] is True
     assert out["diffSummary"] == {
         "added_elements": 1,
         "removed_elements": 1,
@@ -231,3 +239,33 @@ console.log(JSON.stringify({
     assert '--reviewer "Jane `"Lead`" Doe"' in out["cmd"]
     assert "--outcome changes_requested" in out["cmd"]
     assert '--native-report "reports/native/comparison.json"' in out["cmd"]
+
+
+def test_workbench_server_rejects_port_already_in_use() -> None:
+    """Binding a second workbench server on an active port must fail clearly (including on Windows)."""
+    from seh import workbench
+
+    args = SimpleNamespace(
+        workcopy=None,
+        records=Path("needs/generic-system.json"),
+        results=[],
+        variants=None,
+        budgets=None,
+        trade_offs=None,
+        resources=None,
+        mapping=None,
+        impact_element=None,
+        deployment=False,
+        require_within_budget=False,
+        native_report=None,
+        compare_workcopy=None,
+        compare_reference=False,
+        port=0,
+    )
+    first = workbench.server(REPO, args)
+    try:
+        busy_args = SimpleNamespace(**{**vars(args), "port": first.server_port})
+        with pytest.raises(InspectionError, match="already in use"):
+            workbench.server(REPO, busy_args)
+    finally:
+        first.server_close()
