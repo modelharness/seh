@@ -17,9 +17,11 @@ from .base import (
     unregister_backend,
 )
 from .capella import CapellaBackend
+from .sysmlv2 import SysMLv2Backend
 
-# Register built-in Capella/Arcadia backend on package import.
+# Register built-in Capella/Arcadia and SysML v2 backends on package import.
 register_backend(CapellaBackend(), replace=True)
+register_backend(SysMLv2Backend(), replace=True)
 
 __all__ = [
     "BackendCapabilities",
@@ -28,6 +30,7 @@ __all__ = [
     "ModelBackend",
     "ModelConfig",
     "SubsystemConfig",
+    "SysMLv2Backend",
     "backend_for_project",
     "get_backend",
     "list_backends",

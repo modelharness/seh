@@ -301,7 +301,20 @@ def main(argv=None) -> int:
     alt_cmd.add_argument("--output", type=Path)
     alt_cmd.add_argument("--project-root", type=Path)
     alt_cmd.add_argument("--json", action="store_true")
+    be_cmd = commands.add_parser("backends", help="List registered SEH model backends and capabilities (Capella, SysML v2)")
+    be_cmd.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "backends":
+        from .backends import list_backends
+
+        data = {"backends": list_backends()}
+        if args.json:
+            print(json.dumps(data, indent=2, ensure_ascii=True, sort_keys=True))
+        else:
+            for name, info in data["backends"].items():
+                caps = ", ".join(k for k, v in info["capabilities"].items() if v)
+                print(f"{name}: {caps}")
+        return 0
     try:
         root = args.project_root.resolve() if args.project_root else find_root(Path.cwd())
         from . import live
@@ -574,13 +587,24 @@ def main(argv=None) -> int:
     else:
         print(f"Model: {report['model']['name']}")
         print(f"ID: {report['model']['id']}")
-        print(f"Environment: Python {report['environment']['python']}, capellambse {report['environment']['capellambse']}")
-        print("Layers: " + ", ".join(key for key, value in report['layers'].items() if value))
-        print(f"Elements: {report['element_count']} (includes diagram descriptors)")
-        print(f"Diagrams: {report['diagram_count']}")
-        label = report.get("workcopy", "Reference")
-        print(f"{label}: {len(report['resources'])} files verified; source unchanged")
-        print("Native Capella / engineering validation: not run")
+        if report["model"].get("backend") == "sysmlv2":
+            print(f"Backend: sysmlv2 ({report['environment'].get('parser', 'seh.backends.sysmlv2')})")
+            print(f"Files: {', '.join(report['model'].get('files', []))}")
+            print(f"Elements: {report['element_count']}")
+            print(
+                f"Diagnostics: {len(report.get('syntax_diagnostics', []))} syntax, "
+                f"{len(report.get('semantic_diagnostics', []))} semantic"
+            )
+            label = report.get("workcopy", "Reference")
+            print(f"{label}: {len(report['resources'])} files verified; source unchanged")
+        else:
+            print(f"Environment: Python {report['environment']['python']}, capellambse {report['environment']['capellambse']}")
+            print("Layers: " + ", ".join(key for key, value in report['layers'].items() if value))
+            print(f"Elements: {report['element_count']} (includes diagram descriptors)")
+            print(f"Diagrams: {report['diagram_count']}")
+            label = report.get("workcopy", "Reference")
+            print(f"{label}: {len(report['resources'])} files verified; source unchanged")
+            print("Native Capella / engineering validation: not run")
         print("Types:")
         for name, count in report['type_counts'].items():
             print(f"  {name}: {count}")

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import architecture, evidence, guided
+from . import architecture, guided
 from .inspection import InspectionError
 
 LAYERS: tuple[str, ...] = architecture.LAYERS
@@ -694,14 +694,82 @@ def lint_project(
     if min_score is not None and not (0 <= min_score <= 100):
         raise InspectionError("min_score must be between 0 and 100")
 
-    context = evidence.model_context(root, workcopy)
-    records = guided.read_records(root, records_path, workcopy) if records_path else None
-    report = lint_architecture(
-        context,
-        records=records,
-        disabled_rules=disabled_rules,
-        hotspot_threshold=hotspot_threshold,
+    from .backends import backend_for_project, get_backend, load_boundary_bindings
+    from .backends.sysmlv2.linter_rules import (
+        SYSML_RULES,
+        collect_federated_findings,
+        collect_sysmlv2_findings,
+        lint_sysmlv2,
     )
+    from .backends.sysmlv2.resolver import ResolvedModel
+    from .inspection import inside
+    from .ir import DEFAULT_MODEL_ID, compose
+
+    cfg, backend = backend_for_project(root, require_reference=workcopy is None)
+    context = backend.model_context(root, workcopy=workcopy)
+
+    if cfg.backend == "sysmlv2":
+        resolved = context.get("sysml_model")
+        if not isinstance(resolved, ResolvedModel):
+            raise InspectionError("SysML v2 lint requires a parsed SysML v2 context")
+        graph = backend.project(context, model_id=DEFAULT_MODEL_ID)
+        report = lint_sysmlv2(resolved, graph, disabled_rules=disabled_rules)
+    else:
+        records = guided.read_records(root, records_path, workcopy) if records_path else None
+        report = lint_architecture(
+            context,
+            records=records,
+            disabled_rules=disabled_rules,
+            hotspot_threshold=hotspot_threshold,
+        )
+        report["backend"] = cfg.backend
+
+    # If federated [[subsystems]] are mounted, also run FED-001..FED-004 + subsystem SYS-* rules!
+    if cfg.subsystems:
+        root_graph = backend.project(context, model_id=DEFAULT_MODEL_ID)
+        sub_graphs = []
+        sub_findings: list[dict[str, Any]] = []
+        all_bindings = []
+        for sub in cfg.subsystems:
+            sub_backend = get_backend(sub.backend)
+            sub_entry = inside(root, sub.entrypoint)
+            sub_ctx = sub_backend.model_context(sub_entry.parent, workcopy=None)
+            sub_graph = sub_backend.project(sub_ctx, model_id=sub.model_id)
+            sub_graphs.append(sub_graph)
+            all_bindings.extend(load_boundary_bindings(root, sub))
+            if sub.backend == "sysmlv2" and isinstance(sub_ctx.get("sysml_model"), ResolvedModel):
+                sub_findings.extend(
+                    collect_sysmlv2_findings(sub_ctx["sysml_model"], sub_graph, disabled_rules=disabled_rules)
+                )
+        fed_graph = compose(root_graph, sub_graphs, all_bindings)
+        fed_findings = collect_federated_findings(fed_graph, disabled_rules=disabled_rules)
+        extra = [*sub_findings, *fed_findings]
+        report["backend"] = "federated"
+        report["federated_subsystems"] = fed_graph.subsystems
+        if extra:
+            report["findings"] = [*report["findings"], *extra]
+            for f in extra:
+                report["counts"]["total"] += 1
+                report["counts"][f["severity"]] += 1
+                report["by_rule"][f["rule"]] = report["by_rule"].get(f["rule"], 0) + 1
+                report["by_layer"][f["layer"]] = report["by_layer"].get(f["layer"], 0) + 1
+                cat_info = report["categories"][f["category"]]
+                cat_info["counts"][f["severity"]] += 1
+                spec = SYSML_RULES[f["rule"]]
+                ded = SEVERITY_DEDUCTION[spec.severity]
+                cat_info["deduction"] = min(cat_info["deduction"] + ded, SEVERITY_RULE_CAP[spec.severity])
+                cat_info["score"] = max(0, 100 - cat_info["deduction"])
+                cat_info["grade"] = _grade(cat_info["score"])
+            all_ded = sum(
+                min(
+                    cnt * SEVERITY_DEDUCTION[(RULES[code].severity if code in RULES else SYSML_RULES[code].severity)],
+                    SEVERITY_RULE_CAP[(RULES[code].severity if code in RULES else SYSML_RULES[code].severity)],
+                )
+                for code, cnt in report["by_rule"].items()
+            )
+            report["score"] = max(0, 100 - all_ded)
+            report["grade"] = _grade(report["score"])
+
     passed = True
     if fail_on == "error" and report["counts"]["error"] > 0:
         passed = False
