@@ -628,12 +628,11 @@ def _render_dom_headless(browser: str, html_path: Path, fragment: str, tmp_path:
     ud = tmp_path / f"browser-profile-{fragment.lower()}"
     ud.mkdir(parents=True, exist_ok=True)
     uri = html_path.resolve().as_uri() + f"#{fragment}"
-    res = subprocess.run(
-        [browser, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={ud}", "--dump-dom", uri],
-        check=False,
-        capture_output=True,
-        timeout=30,
-    )
+    cmd = [browser, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={ud}"]
+    if sys.platform.startswith("linux"):
+        cmd.append("--no-sandbox")
+    cmd.extend(["--dump-dom", uri])
+    res = subprocess.run(cmd, check=False, capture_output=True, timeout=30)
     stderr_text = res.stderr.decode("utf-8", errors="replace") if res.stderr else ""
     assert res.returncode == 0, f"Headless browser render failed (rc={res.returncode}): {stderr_text}"
     assert res.stdout is not None and len(res.stdout) > 0, f"Empty browser stdout; stderr={stderr_text}"
