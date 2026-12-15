@@ -276,25 +276,142 @@ def load_boundary_bindings(root: Path, sub: SubsystemConfig) -> list[BoundaryBin
     return bindings
 
 
+@dataclass
+class FederatedBundle:
+    """Single canonical composition & frozen input snapshot shared across all SEH engines (INT-01)."""
+
+    config: ModelConfig
+    root_backend: ModelBackend
+    root_context: dict[str, Any]
+    root_graph: ArchitectureGraph
+    subsystem_contexts: dict[str, dict[str, Any]]
+    subsystem_graphs: dict[str, ArchitectureGraph]
+    bindings: list[BoundaryBinding]
+    composed_graph: ArchitectureGraph
+    frozen_file_hashes: dict[str, str]
+
+    @property
+    def model_digest(self) -> str:
+        return self.composed_graph.model_digest
+
+    @property
+    def federation_digest(self) -> str:
+        return self.composed_graph.federation_digest
+
+    def subsystem_digests(self) -> dict[str, str]:
+        return {mid: g.model_digest for mid, g in sorted(self.subsystem_graphs.items())}
+
+
+def _sha256_file(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_federated_bundle(
+    root: Path,
+    *,
+    workcopy: str | None = None,
+    records: dict[str, Any] | None = None,
+) -> FederatedBundle:
+    """Single authoritative composition and validation loader used across lint, codesign, impact, and Explorer."""
+    root = root.resolve()
+    cfg, root_backend = backend_for_project(root, require_reference=workcopy is None)
+    root_ctx = root_backend.model_context(root, workcopy=workcopy)
+    root_graph = root_backend.project(root_ctx, model_id=DEFAULT_MODEL_ID)
+
+    frozen_hashes: dict[str, str] = {}
+    cfg_path = root / "config/model.toml"
+    if cfg_path.is_file():
+        frozen_hashes["config/model.toml"] = _sha256_file(cfg_path)
+
+    sub_contexts: dict[str, dict[str, Any]] = {}
+    sub_graphs_map: dict[str, ArchitectureGraph] = {}
+    sub_graphs_list: list[ArchitectureGraph] = []
+    mount_metadata: dict[str, dict[str, Any]] = {}
+    all_bindings: list[BoundaryBinding] = []
+
+    if cfg.subsystems:
+        for sub in cfg.subsystems:
+            sub_backend = get_backend(sub.backend)
+            sub_entry = inside(root, sub.entrypoint)
+            sub_root = sub_entry.parent
+            sub_ctx = sub_backend.model_context(sub_root, workcopy=None)
+            sub_graph = sub_backend.project(sub_ctx, model_id=sub.model_id)
+            sub_contexts[sub.model_id] = sub_ctx
+            sub_graphs_map[sub.model_id] = sub_graph
+            sub_graphs_list.append(sub_graph)
+            mount_metadata[sub.model_id] = {
+                "entrypoint": sub.entrypoint.replace("\\", "/"),
+                "manifest": sub.manifest.replace("\\", "/") if sub.manifest else None,
+                "refines_component_id": sub.refines_component_id,
+                "root_element_id": sub.root_element_id,
+            }
+            for fpath in sorted(p for p in sub_root.rglob("*") if p.is_file()):
+                rel = fpath.relative_to(root).as_posix()
+                frozen_hashes[rel] = _sha256_file(fpath)
+            if sub.boundary_contract:
+                cpath = inside(root, sub.boundary_contract)
+                if cpath.is_file():
+                    frozen_hashes[cpath.relative_to(root).as_posix()] = _sha256_file(cpath)
+            all_bindings.extend(load_boundary_bindings(root, sub))
+
+        composed = compose(
+            root_graph,
+            sub_graphs_list,
+            all_bindings,
+            records=records,
+            mount_metadata=mount_metadata,
+        )
+    else:
+        composed = root_graph
+
+    return FederatedBundle(
+        config=cfg,
+        root_backend=root_backend,
+        root_context=root_ctx,
+        root_graph=root_graph,
+        subsystem_contexts=sub_contexts,
+        subsystem_graphs=sub_graphs_map,
+        bindings=all_bindings,
+        composed_graph=composed,
+        frozen_file_hashes=frozen_hashes,
+    )
+
+
+def verify_frozen_bundle(root: Path, bundle: FederatedBundle, *, workcopy: str | None = None) -> dict[str, Any]:
+    """Re-verify that no root model, mounted subsystem, or boundary contract drifted since freeze (INT-01)."""
+    root = root.resolve()
+    changed_files: list[str] = []
+    for rel, expected_sha in sorted(bundle.frozen_file_hashes.items()):
+        fpath = inside(root, rel)
+        if not fpath.is_file() or _sha256_file(fpath) != expected_sha:
+            changed_files.append(rel)
+    fresh = load_federated_bundle(root, workcopy=workcopy)
+    changed_inputs: list[str] = []
+    if fresh.model_digest != bundle.model_digest:
+        changed_inputs.append("root_model")
+    if fresh.subsystem_digests() != bundle.subsystem_digests():
+        for mid in sorted(set(fresh.subsystem_digests()) | set(bundle.subsystem_digests())):
+            if fresh.subsystem_digests().get(mid) != bundle.subsystem_digests().get(mid):
+                changed_inputs.append(f"subsystem:{mid}")
+    if fresh.federation_digest != bundle.federation_digest and not changed_inputs:
+        changed_inputs.append("boundary_contract_or_mounts")
+    passed = not changed_files and fresh.federation_digest == bundle.federation_digest
+    return {
+        "passed": passed,
+        "expected_federation_digest": bundle.federation_digest,
+        "actual_federation_digest": fresh.federation_digest,
+        "changed_files": changed_files,
+        "changed_inputs": changed_inputs,
+    }
+
+
 def load_federated_graph(
     root: Path,
     *,
     workcopy: str | None = None,
+    records: dict[str, Any] | None = None,
 ) -> ArchitectureGraph:
     """Load the root model and compose any mounted ``[[subsystems]]`` into one ArchitectureGraph."""
-    cfg, root_backend = backend_for_project(root)
-    root_ctx = root_backend.model_context(root, workcopy=workcopy)
-    root_graph = root_backend.project(root_ctx, model_id=DEFAULT_MODEL_ID)
-    if not cfg.subsystems:
-        return root_graph
-
-    sub_graphs: list[ArchitectureGraph] = []
-    all_bindings: list[BoundaryBinding] = []
-    for sub in cfg.subsystems:
-        sub_backend = get_backend(sub.backend)
-        sub_entry = inside(root, sub.entrypoint)
-        sub_root = sub_entry.parent
-        sub_ctx = sub_backend.model_context(sub_root, workcopy=None)
-        sub_graphs.append(sub_backend.project(sub_ctx, model_id=sub.model_id))
-        all_bindings.extend(load_boundary_bindings(root, sub))
-    return compose(root_graph, sub_graphs, all_bindings)
+    return load_federated_bundle(root, workcopy=workcopy, records=records).composed_graph

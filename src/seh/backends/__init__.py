@@ -4,6 +4,7 @@ from __future__ import annotations
 from .base import (
     DEFAULT_BACKEND,
     BackendCapabilities,
+    FederatedBundle,
     ModelBackend,
     ModelConfig,
     SubsystemConfig,
@@ -11,10 +12,12 @@ from .base import (
     get_backend,
     list_backends,
     load_boundary_bindings,
+    load_federated_bundle,
     load_federated_graph,
     load_project_config,
     register_backend,
     unregister_backend,
+    verify_frozen_bundle,
 )
 from .capella import CapellaBackend
 from .sysmlv2 import SysMLv2Backend
@@ -27,6 +30,7 @@ __all__ = [
     "BackendCapabilities",
     "CapellaBackend",
     "DEFAULT_BACKEND",
+    "FederatedBundle",
     "ModelBackend",
     "ModelConfig",
     "SubsystemConfig",
@@ -35,8 +39,10 @@ __all__ = [
     "get_backend",
     "list_backends",
     "load_boundary_bindings",
+    "load_federated_bundle",
     "load_federated_graph",
     "load_project_config",
     "register_backend",
     "unregister_backend",
+    "verify_frozen_bundle",
 ]

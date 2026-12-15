@@ -116,6 +116,34 @@ SYSML_RULES: dict[str, SysMLRuleSpec] = {
             "Mounted subsystem lacks component refinement binding",
             "Declare `refines_component_id` and `root_element_id` in [[subsystems]] or the boundary contract.",
         ),
+        SysMLRuleSpec(
+            "FED-005",
+            "error",
+            "Traceability",
+            "Invalid or swapped federated model ownership",
+            "Ensure system_model_id matches the root model and subsystem_model_id matches a mounted subsystem.",
+        ),
+        SysMLRuleSpec(
+            "FED-006",
+            "error",
+            "Interfaces",
+            "Reversed or incompatible boundary flow direction",
+            "Align the SysML v2 port direction (in/out) with the bound Capella interface endpoint.",
+        ),
+        SysMLRuleSpec(
+            "FED-007",
+            "error",
+            "Interfaces",
+            "Boundary engineering unit mismatch",
+            "Declare matching units on the bound subsystem element or update expected_unit.",
+        ),
+        SysMLRuleSpec(
+            "FED-008",
+            "error",
+            "Traceability",
+            "Missing referenced evidence requirement or supporting trace",
+            "Reference an active SEH evidence requirement with an explicit model trace link before flowdown.",
+        ),
     )
 }
 
@@ -349,12 +377,12 @@ def collect_federated_findings(
     *,
     disabled_rules: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Run FED-001..FED-004 cross-model boundary checks on a composed ArchitectureGraph."""
+    """Run FED-001..FED-008 cross-model boundary checks on a composed ArchitectureGraph."""
     disabled = {r.upper() for r in (disabled_rules or set())}
     findings: list[dict[str, Any]] = []
 
     def add(code: str, *, element_id: str | None, element_name: str, message: str) -> None:
-        if code in disabled:
+        if code in disabled or code not in SYSML_RULES:
             return
         spec = SYSML_RULES[code]
         findings.append(
@@ -371,10 +399,30 @@ def collect_federated_findings(
             }
         )
 
+    quarantined_msgs: set[str] = set()
+    for qb in graph.quarantined_bindings:
+        code = str(qb.get("code", "FED-001"))
+        msg = str(qb.get("message", ""))
+        quarantined_msgs.add(f"[{code}] {msg}")
+        add(
+            code,
+            element_id=str(qb.get("binding_id") or ""),
+            element_name=f"{qb.get('binding_id')} ({qb.get('system_element_id')} <-> {qb.get('subsystem_element_id')})",
+            message=msg,
+        )
+
     for issue in graph.issues:
+        if issue in quarantined_msgs:
+            continue
         if "Boundary contract mismatch" in issue:
             add("FED-002", element_id=None, element_name="boundary-contract", message=issue)
-        elif "Element ID collision" in issue or "Viewpoint ID collision" in issue or "Duplicate federated model_id" in issue:
+        elif (
+            "Element ID collision" in issue
+            or "Viewpoint ID collision" in issue
+            or "Duplicate federated model_id" in issue
+            or "Duplicate relation ID" in issue
+            or "Quarantined relation" in issue
+        ):
             add("FED-003", element_id=None, element_name="federated-graph", message=issue)
         elif "Boundary binding" in issue:
             add("FED-001", element_id=None, element_name="boundary-binding", message=issue)

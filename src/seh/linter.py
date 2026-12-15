@@ -694,7 +694,7 @@ def lint_project(
     if min_score is not None and not (0 <= min_score <= 100):
         raise InspectionError("min_score must be between 0 and 100")
 
-    from .backends import backend_for_project, get_backend, load_boundary_bindings
+    from .backends import load_federated_bundle
     from .backends.sysmlv2.backend import get_resolved_model
     from .backends.sysmlv2.linter_rules import (
         SYSML_RULES,
@@ -702,18 +702,16 @@ def lint_project(
         collect_sysmlv2_findings,
         lint_sysmlv2,
     )
-    from .inspection import inside
-    from .ir import DEFAULT_MODEL_ID, compose
 
-    cfg, backend = backend_for_project(root, require_reference=workcopy is None)
-    context = backend.model_context(root, workcopy=workcopy)
+    records = guided.read_records(root, records_path, workcopy) if records_path else None
+    bundle = load_federated_bundle(root, workcopy=workcopy, records=records)
+    cfg = bundle.config
+    context = bundle.root_context
 
     if cfg.backend == "sysmlv2":
         resolved = get_resolved_model(context)
-        graph = backend.project(context, model_id=DEFAULT_MODEL_ID)
-        report = lint_sysmlv2(resolved, graph, disabled_rules=disabled_rules)
+        report = lint_sysmlv2(resolved, bundle.root_graph, disabled_rules=disabled_rules)
     else:
-        records = guided.read_records(root, records_path, workcopy) if records_path else None
         report = lint_architecture(
             context,
             records=records,
@@ -722,28 +720,24 @@ def lint_project(
         )
         report["backend"] = cfg.backend
 
-    # If federated [[subsystems]] are mounted, also run FED-001..FED-004 + subsystem SYS-* rules!
+    report["federation_digest"] = bundle.federation_digest
+
+    # Single canonical composition path for federated [[subsystems]] (INT-01 / INT-02)
     if cfg.subsystems:
-        root_graph = backend.project(context, model_id=DEFAULT_MODEL_ID)
-        sub_graphs = []
+        fed_graph = bundle.composed_graph
         sub_findings: list[dict[str, Any]] = []
-        all_bindings = []
         for sub in cfg.subsystems:
-            sub_backend = get_backend(sub.backend)
-            sub_entry = inside(root, sub.entrypoint)
-            sub_ctx = sub_backend.model_context(sub_entry.parent, workcopy=None)
-            sub_graph = sub_backend.project(sub_ctx, model_id=sub.model_id)
-            sub_graphs.append(sub_graph)
-            all_bindings.extend(load_boundary_bindings(root, sub))
             if sub.backend == "sysmlv2":
+                sub_ctx = bundle.subsystem_contexts[sub.model_id]
+                sub_graph = bundle.subsystem_graphs[sub.model_id]
                 sub_findings.extend(
                     collect_sysmlv2_findings(get_resolved_model(sub_ctx), sub_graph, disabled_rules=disabled_rules)
                 )
-        fed_graph = compose(root_graph, sub_graphs, all_bindings)
         fed_findings = collect_federated_findings(fed_graph, disabled_rules=disabled_rules)
         extra = [*sub_findings, *fed_findings]
         report["backend"] = "federated"
         report["federated_subsystems"] = fed_graph.subsystems
+        report["quarantined_bindings"] = fed_graph.quarantined_bindings
         if extra:
             report["findings"] = [*report["findings"], *extra]
             for f in extra:
