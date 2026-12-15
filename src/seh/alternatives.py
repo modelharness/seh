@@ -91,7 +91,7 @@ def _codesign_delta(base_cd: dict[str, Any], cand_cd: dict[str, Any]) -> dict[st
 def compare_alternatives(
     root: Path,
     *,
-    records_path: Path,
+    records_path: Path | None,
     proposals: list[tuple[str, Path]],
     workcopy: str | None = None,
     resources_path: Path | None = None,
@@ -107,14 +107,32 @@ def compare_alternatives(
         if not label.strip():
             raise InspectionError("Alternative labels must be non-empty")
 
-    records = guided.read_records(root, records_path, workcopy)
+    from .backends import backend_for_project
+    from .backends.sysmlv2.linter_rules import lint_sysmlv2
+
+    cfg, backend = backend_for_project(root, require_reference=workcopy is None)
+    is_sysml = cfg.backend == "sysmlv2"
+    records = guided.read_records(root, records_path, workcopy) if records_path is not None else {
+        "schema_version": 1,
+        "sources": [],
+        "assumptions": [],
+        "needs": [],
+        "requirements": [],
+        "decisions": [],
+        "links": [],
+    }
     base_ctx = evidence.model_context(root, workcopy)
-    base_arch = architecture.build(base_ctx, records)
-    base_lint = linter.lint_architecture(base_ctx, records=records)
+    if is_sysml:
+        base_graph = backend.project(base_ctx)
+        base_lint = lint_sysmlv2(base_ctx["sysml_model"], base_graph)
+        base_arch: dict[str, Any] = {"traces": [], "gaps": []}
+    else:
+        base_arch = architecture.build(base_ctx, records)
+        base_lint = linter.lint_architecture(base_ctx, records=records)
 
     resource_spec: dict[str, Any] | None = None
     base_cd: dict[str, Any] | None = None
-    if resources_path is not None:
+    if resources_path is not None and not is_sysml:
         resource_spec = json.loads(inside(root, str(resources_path)).read_text(encoding="utf-8-sig"))
         base_cd = codesign.evaluate(base_ctx, resource_spec)
 
@@ -144,8 +162,13 @@ def compare_alternatives(
                     allow_draft=allow_draft,
                 )
                 cand_ctx = evidence.model_context(stage, dest)
-                cand_arch = architecture.build(cand_ctx, records)
-                cand_lint = linter.lint_architecture(cand_ctx, records=records)
+                if is_sysml:
+                    cand_graph = backend.project(cand_ctx)
+                    cand_lint = lint_sysmlv2(cand_ctx["sysml_model"], cand_graph)
+                    cand_arch: dict[str, Any] = {"traces": [], "gaps": []}
+                else:
+                    cand_arch = architecture.build(cand_ctx, records)
+                    cand_lint = linter.lint_architecture(cand_ctx, records=records)
                 diff = explorer.semantic_diff(base_ctx, cand_ctx, workcopy or "reference", label)
 
                 base_4l = sum(1 for t in base_arch["traces"] if t["all_layers"])

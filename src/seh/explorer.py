@@ -3,7 +3,6 @@ from importlib.resources import files
 import json
 from pathlib import Path
 import tempfile
-import tomllib
 
 from . import architecture, codesign, evidence, guided, linter, native, verification, viewpoints
 from .inspection import InspectionError, inside
@@ -12,6 +11,12 @@ from .lifecycle import write_json
 
 def semantic_diff(before_context, after_context, before_label, after_label):
     """Compute a deterministic side-by-side semantic diff between two model contexts."""
+    if before_context.get("backend") == "sysmlv2" or after_context.get("backend") == "sysmlv2":
+        from .backends import get_backend
+        from .backends.sysmlv2.diff import diff_graphs
+
+        be = get_backend("sysmlv2")
+        return diff_graphs(be.project(before_context), be.project(after_context), before_label, after_label)
     b_elems, b_rels, _ = architecture.project(before_context)
     a_elems, a_rels, _ = architecture.project(after_context)
 
@@ -138,13 +143,54 @@ def brief(data):
 
 def snapshot(root, args):
     """Use the same revision-bound inputs in the local and offline Explorer."""
-    config = tomllib.loads((root / "config/model.toml").read_text(encoding="utf-8"))
-    records = guided.read_records(root, args.records, args.workcopy)
+    from .backends import backend_for_project
+    from .backends.sysmlv2.linter_rules import lint_sysmlv2
+
+    cfg, backend = backend_for_project(root, require_reference=args.workcopy is None)
+    config = cfg.raw
     context = evidence.model_context(root, args.workcopy)
-    data = architecture.build(context, records)
-    data["quality"] = linter.lint_architecture(context, records=records)
-    data["views"], issues = viewpoints.extract(context)
-    data["issues"].extend(issues)
+    if cfg.backend == "sysmlv2":
+        records = (
+            guided.read_records(root, args.records, args.workcopy)
+            if getattr(args, "records", None)
+            else {
+                "schema_version": 1,
+                "sources": [],
+                "assumptions": [],
+                "needs": [],
+                "requirements": [],
+                "decisions": [],
+                "links": [],
+            }
+        )
+        graph = backend.project(context)
+        quality = lint_sysmlv2(context["sysml_model"], graph)
+        data = {
+            "schema_version": 1,
+            "backend": "sysmlv2",
+            "status": "candidate_design",
+            "model_digest": context["base_digest"],
+            "model_paths": [],
+            "evidence_digest": evidence.digest(records),
+            "records": records,
+            "elements": graph.elements,
+            "relations": graph.relations,
+            "traces": [],
+            "gaps": [],
+            "issues": list(graph.issues),
+            "unresolved_references": list(graph.unresolved_references),
+            "native_capella_validation": "not_applicable",
+            "behavioral_verification": "not_run",
+            "engineering_approval": "pending",
+            "quality": quality,
+            "views": graph.viewpoints,
+        }
+    else:
+        records = guided.read_records(root, args.records, args.workcopy)
+        data = architecture.build(context, records)
+        data["quality"] = linter.lint_architecture(context, records=records)
+        data["views"], issues = viewpoints.extract(context)
+        data["issues"].extend(issues)
     inputs = {}
     results = [verification.read_result(root, p, context, records, inputs) for p in args.results]
     data["verification"] = verification.matrix(records, results)
@@ -261,7 +307,7 @@ def generate(root, args):
         (stage / "index.html").write_text(html, encoding="utf-8")
         if (any(p.read_bytes() != b for p,b in inputs.items())
                 or evidence.model_context(root, args.workcopy)["base_digest"] != data["model_digest"]
-                or guided.read_records(root, args.records, args.workcopy) != records):
+                or (getattr(args, "records", None) and guided.read_records(root, args.records, args.workcopy) != records)):
             raise InspectionError("Inputs changed during generation")
         stage.rename(output)
     gaps = sum(len(data[k]) for k in ("issues", "gaps", "unresolved_references"))

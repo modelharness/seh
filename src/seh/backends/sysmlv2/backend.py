@@ -17,6 +17,7 @@ from ...inspection import InspectionError, hashes, verify_reference
 from ...ir import ArchitectureGraph, DEFAULT_MODEL_ID
 from ..base import BackendCapabilities, load_project_config
 from .resolver import ResolvedModel, extract_viewpoints as resolve_viewpoints, project_to_ir, resolve_path
+from .writer import apply_sysmlv2_proposal
 
 
 def _sysml_files_under(directory: Path) -> list[Path]:
@@ -31,7 +32,7 @@ class SysMLv2Backend:
         supports_layers=False,
         supports_native_validation=False,
         supports_native_diagrams=False,
-        supports_bounded_edits=False,  # Enabled in Phase 3 (CST byte-span writer)
+        supports_bounded_edits=True,
         supports_federated_subsystems=True,
     )
 
@@ -176,6 +177,11 @@ class SysMLv2Backend:
         *,
         allow_draft: bool = False,
     ) -> dict[str, Any]:
-        raise InspectionError(
-            "Bounded SysML v2 proposal application (CST byte-span writer) is scheduled for Phase 3."
+        return apply_sysmlv2_proposal(
+            root,
+            records,
+            proposal,
+            workcopy,
+            source_workcopy,
+            allow_draft=allow_draft,
         )

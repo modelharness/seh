@@ -301,6 +301,18 @@ def verify_outcomes(model, outcomes):
 
 
 def apply_change(root, records, proposal, destination, workcopy=None, allow_draft=False):
+    from .backends import backend_for_project
+
+    cfg, backend = backend_for_project(root, require_reference=workcopy is None)
+    if cfg.backend != "capella":
+        return backend.apply_proposal(
+            root,
+            records,
+            proposal,
+            destination,
+            workcopy,
+            allow_draft=allow_draft,
+        )
     if not allow_draft:
         raise InspectionError("M4 creates experimental workcopies only; use --allow-draft after reviewing the proposal")
     target = directory(root, destination)
