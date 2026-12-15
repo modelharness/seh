@@ -303,6 +303,37 @@ def main(argv=None) -> int:
     alt_cmd.add_argument("--json", action="store_true")
     be_cmd = commands.add_parser("backends", help="List registered SEH model backends and capabilities (Capella, SysML v2)")
     be_cmd.add_argument("--json", action="store_true")
+    lsp_cmd = commands.add_parser("lsp", help="Start the zero-dependency SysML v2 Language Server (LSP 3.17 over stdio)")
+    lsp_cmd.add_argument("--project-root", type=Path)
+    syson_ls = commands.add_parser("syson-projects", help="List projects on an Eclipse SysON / OMG Systems Modeling API v2 server")
+    syson_ls.add_argument("--url", required=True, help="Base URL of the SysON / OMG REST server")
+    syson_ls.add_argument("--token", help="Optional Bearer token (defaults to SEH_SYSON_TOKEN env var)")
+    syson_ls.add_argument("--json", action="store_true")
+    syson_pull = commands.add_parser("syson-pull", help="Pull a remote Eclipse SysON commit into a new isolated SEH workcopy")
+    syson_pull.add_argument("--url", required=True)
+    syson_pull.add_argument("--project-id", required=True)
+    syson_pull.add_argument("--destination", required=True)
+    syson_pull.add_argument("--commit-id")
+    syson_pull.add_argument("--filename", default="model.sysml")
+    syson_pull.add_argument("--token")
+    syson_pull.add_argument("--project-root", type=Path)
+    syson_pull.add_argument("--json", action="store_true")
+    syson_diff = commands.add_parser("syson-diff", help="Compare local SysML v2 model against a remote Eclipse SysON commit")
+    syson_diff.add_argument("--url", required=True)
+    syson_diff.add_argument("--project-id", required=True)
+    syson_diff.add_argument("--commit-id")
+    syson_diff.add_argument("--workcopy")
+    syson_diff.add_argument("--token")
+    syson_diff.add_argument("--project-root", type=Path)
+    syson_diff.add_argument("--json", action="store_true")
+    syson_push = commands.add_parser("syson-push", help="Validate and push a local SysML v2 workcopy to an Eclipse SysON server")
+    syson_push.add_argument("--url", required=True)
+    syson_push.add_argument("--project-id", required=True)
+    syson_push.add_argument("--workcopy", required=True)
+    syson_push.add_argument("--message", default="SEH audited SysML v2 commit")
+    syson_push.add_argument("--token")
+    syson_push.add_argument("--project-root", type=Path)
+    syson_push.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "backends":
         from .backends import list_backends
@@ -314,6 +345,20 @@ def main(argv=None) -> int:
             for name, info in data["backends"].items():
                 caps = ", ".join(k for k, v in info["capabilities"].items() if v)
                 print(f"{name}: {caps}")
+        return 0
+    if args.command == "lsp":
+        from .backends.sysmlv2.lsp import serve_stdio
+
+        return serve_stdio(root=args.project_root.resolve() if args.project_root else None)
+    if args.command == "syson-projects":
+        from .backends.sysmlv2.syson import SysONClient
+
+        try:
+            projects = SysONClient(args.url, token=args.token).list_projects()
+        except Exception as error:
+            print(f"seh: {type(error).__name__}: {error}", file=sys.stderr)
+            return 1
+        print(json.dumps({"server_url": args.url, "projects": projects}, indent=2, ensure_ascii=True, sort_keys=True))
         return 0
     try:
         root = args.project_root.resolve() if args.project_root else find_root(Path.cwd())
@@ -550,6 +595,40 @@ def main(argv=None) -> int:
             report = changes.apply_change(root, records, proposal, args.destination, args.workcopy, args.allow_draft)
         elif args.command == "restore-change":
             report = changes.restore_change(root, args.name, args.destination)
+        elif args.command == "syson-pull":
+            from .backends.sysmlv2.syson import SysONClient, pull_to_workcopy
+
+            client = SysONClient(args.url, token=args.token)
+            report = pull_to_workcopy(
+                root,
+                client,
+                args.project_id,
+                args.destination,
+                commit_id=args.commit_id,
+                filename=args.filename,
+            )
+        elif args.command == "syson-diff":
+            from .backends.sysmlv2.syson import SysONClient, compare_with_remote
+
+            client = SysONClient(args.url, token=args.token)
+            report = compare_with_remote(
+                root,
+                client,
+                args.project_id,
+                workcopy=args.workcopy,
+                commit_id=args.commit_id,
+            )
+        elif args.command == "syson-push":
+            from .backends.sysmlv2.syson import SysONClient, push_workcopy
+
+            client = SysONClient(args.url, token=args.token)
+            report = push_workcopy(
+                root,
+                client,
+                args.project_id,
+                args.workcopy,
+                message=args.message,
+            )
         elif args.command == "inspect":
             report = inspect_project(root, args.workcopy)
         elif args.command in ("validate-records", "impact", "propose-change"):
