@@ -515,7 +515,11 @@ def lint_architecture(
 
     # --- Category D: Deployment ---
     pa_nodes = [uid for uid, e in leaf_components.items() if e["layer"] == "PA" and e.get("nature") == "NODE"]
-    pa_behaviors = [uid for uid, e in leaf_components.items() if e["layer"] == "PA" and e.get("nature") == "BEHAVIOR"]
+    pa_behaviors = [
+        uid
+        for uid, e in leaf_components.items()
+        if e["layer"] == "PA" and e.get("nature") == "BEHAVIOR" and not e.get("is_actor")
+    ]
     if pa_nodes:
         for uid in sorted(pa_behaviors):
             elem = leaf_components[uid]

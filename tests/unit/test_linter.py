@@ -197,6 +197,19 @@ def test_all_16_arcadia_rules_trigger_and_format_cleanly() -> None:
     assert no_errors["counts"]["error"] == 0
     assert no_errors["score"] > report["score"]
 
+    # External PA actors (is_actor=True, nature=BEHAVIOR) must NOT trigger ARC-013
+    actor_ctx = _synthetic_context()[0]
+    actor_ctx["nodes"]["pc_actor"] = {
+        "id": "pc_actor",
+        "name": "External Operator",
+        "type": "org.polarsys.capella.core.data.pa:PhysicalComponent",
+        "nature": "BEHAVIOR",
+        "is_actor": True,
+    }
+    actor_ctx["edges"].append({"source": "pcp", "target": "pc_actor", "relation": "contains"})
+    actor_rep = linter.lint_architecture(actor_ctx, hotspot_threshold=2)
+    assert not any(f["rule"] == "ARC-013" and f["element_id"] == "pc_actor" for f in actor_rep["findings"])
+
     # Invalid rule code raises InspectionError
     with pytest.raises(InspectionError, match="Unknown lint rule"):
         linter.lint_architecture(context, disabled_rules={"ARC-999"})
