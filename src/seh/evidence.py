@@ -25,7 +25,7 @@ def schema_errors(data, name):
             for error in sorted(validator.iter_errors(data), key=lambda error: str(error.absolute_path))]
 
 
-def model_context(root, workcopy=None):
+def capella_model_context(root, workcopy=None):
     if workcopy:
         folder, state, before = load_state(root, workcopy, strict=False)
         project = folder / "project"
@@ -80,6 +80,15 @@ def model_context(root, workcopy=None):
     return {"base_digest": digest(before), "nodes": nodes,
             "edges": [unique[key] for key in sorted(unique)],
             "unresolved_references": sorted(unresolved, key=lambda x: (x["source"], x["attribute"], x["reference"]))}
+
+
+def model_context(root, workcopy=None):
+    from .backends import backend_for_project
+
+    cfg, backend = backend_for_project(root, require_reference=workcopy is None)
+    if cfg.backend == "capella":
+        return capella_model_context(root, workcopy=workcopy)
+    return backend.model_context(root, workcopy=workcopy)
 
 
 def validate_records(records, context):

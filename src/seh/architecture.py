@@ -21,7 +21,7 @@ ENDPOINTS = {
 ANCHORS = {"candidate_target", "allocated_to", "satisfied_by"}
 
 
-def project(context):
+def project(context, *, model_id="system"):
     """Resolve ports and parts to owners, retaining the actual endpoint IDs."""
     nodes = context["nodes"]
     types = {uid: node["type"].rsplit(":", 1)[-1] for uid, node in nodes.items()}
@@ -59,7 +59,7 @@ def project(context):
         if ARCHITECTURES.get(types.get(cursor)) != layer or types.get(system) != "SystemEngineering":
             issues.append(f"Check architecture containment of {uid}")
             continue
-        elements[uid] = dict(id=uid, type=kind, layer=layer, system=system,
+        elements[uid] = dict(id=uid, type=kind, layer=layer, system=system, model_id=model_id,
                              category="function" if kind in FUNCTIONS else "component",
                              parent=parents.get(uid), name=nodes[uid]["name"],
                              nature=nodes[uid].get("nature", "UNSET"), is_actor=nodes[uid].get("is_actor", False))
@@ -86,7 +86,7 @@ def project(context):
             issues.append(f"Invalid {kind} direction, type or layer on {uid}")
             continue
         relations.append(dict(id=uid, type=kind, name=nodes[uid]["name"], source=src, target=dst,
-                              source_endpoint=a, target_endpoint=b, layer=s["layer"]))
+                              source_endpoint=a, target_endpoint=b, layer=s["layer"], model_id=model_id))
     # Preserve native exchange refinements separately from the function path graph.
     flows = {r["id"]: r for r in relations if r["type"] == "FunctionalExchange"}
     for uid, kind in sorted(types.items()):

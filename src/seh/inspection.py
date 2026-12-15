@@ -90,7 +90,7 @@ class WarningCollector(logging.Handler):
         self.messages.add(record.getMessage())
 
 
-def inspect_project(root: Path, workcopy=None) -> dict:
+def inspect_capella_project(root: Path, workcopy=None) -> dict:
     root = root.resolve()
     config = tomllib.loads((root / "config/model.toml").read_text(encoding="utf-8"))["reference_model"]
     if workcopy:
@@ -139,6 +139,7 @@ def inspect_project(root: Path, workcopy=None) -> dict:
             result: dict[str, object] = {
                 "schema_version": 1,
                 "model": {"name": model.name, "id": model.uuid,
+                          "backend": str(config.get("backend", "capella")).strip().lower(),
                           "entrypoint": entry.relative_to(root).as_posix(),
                           "configured_capella_version": config["capella_version"], "viewpoints": viewpoints},
                 "environment": {"python": platform.python_version(), "capellambse": version("capellambse")},
@@ -159,3 +160,12 @@ def inspect_project(root: Path, workcopy=None) -> dict:
     checks["source_unchanged"] = True
     result["warnings"] = sorted(collector.messages)
     return result
+
+
+def inspect_project(root: Path, workcopy=None) -> dict:
+    from .backends import backend_for_project
+
+    cfg, backend = backend_for_project(root, require_reference=workcopy is None)
+    if cfg.backend == "capella":
+        return inspect_capella_project(root, workcopy=workcopy)
+    return backend.inspect(root, workcopy=workcopy)
