@@ -1,8 +1,6 @@
-# Optional SEH Examples
+# Optional Examples
 
-SEH ships by default **only** with the minimal, domain-agnostic **`Generic System`** starter project under `model/Generic System/` (3 elements per view across OA/SA/LA/PA + 8 native Capella 7.1.0 diagrams, 0 native errors).
+To keep `modelharness/seh` lightweight and domain-agnostic, the core repository ships only with `model/Generic System/`.
 
-No third-party or domain-specific example models (such as Eclipse's IFE sample or the Hearing Aid demo) are tracked on `main`, keeping the repository lightweight and cleanly licensed.
-
-- **[In-Flight Entertainment (IFE)](ife/README.md)** — Optional on-demand fetch via `python scripts/fetch_ife_example.py --from-capella /path/to/capella` (extracts and SHA-256-verifies Eclipse Capella 7.1.0's official EPL-2.0 IFE sample locally into Git-ignored `examples/ife/`).
-- Put any local experimental runs under `work/examples/` so your normal `work/` directory stays clean.
+- **Official Companion Showcase Repo ([modelharness/seh-examples](https://github.com/modelharness/seh-examples)):** Complete real-world reference architectures built on SEH, starting with the **Hearing Aid Product Family** ([Live Explorer Demo](https://modelharness.github.io/seh-examples/) — 6 native Capella 7.1.0 diagrams, 100/100 quality lint, 3-node HW/SW co-design, 3 product variants, 12-option v2 trade study, ICD, and ReqIF 1.2).
+- **Eclipse Capella In-Flight Entertainment (IFE) Sample ([examples/ife/](ife/README.md)):** Optional third-party Eclipse sample (EPL-2.0) fetched on demand via `python scripts/fetch_ife_example.py` — not tracked on `main`.
