@@ -108,10 +108,12 @@ def compare_alternatives(
             raise InspectionError("Alternative labels must be non-empty")
 
     from .backends import backend_for_project
+    from .backends.sysmlv2.backend import get_resolved_model
     from .backends.sysmlv2.linter_rules import lint_sysmlv2
 
     cfg, backend = backend_for_project(root, require_reference=workcopy is None)
     is_sysml = cfg.backend == "sysmlv2"
+    is_standalone = is_sysml and records_path is None
     records = guided.read_records(root, records_path, workcopy) if records_path is not None else {
         "schema_version": 1,
         "sources": [],
@@ -124,7 +126,7 @@ def compare_alternatives(
     base_ctx = evidence.model_context(root, workcopy)
     if is_sysml:
         base_graph = backend.project(base_ctx)
-        base_lint = lint_sysmlv2(base_ctx["sysml_model"], base_graph)
+        base_lint = lint_sysmlv2(get_resolved_model(base_ctx), base_graph)
         base_arch: dict[str, Any] = {"traces": [], "gaps": []}
     else:
         base_arch = architecture.build(base_ctx, records)
@@ -155,16 +157,17 @@ def compare_alternatives(
             try:
                 apply_report = changes.apply_change(
                     stage,
-                    records,
+                    None if is_standalone else records,
                     proposal,
                     dest,
                     workcopy=workcopy,
                     allow_draft=allow_draft,
+                    standalone=is_standalone,
                 )
                 cand_ctx = evidence.model_context(stage, dest)
                 if is_sysml:
                     cand_graph = backend.project(cand_ctx)
-                    cand_lint = lint_sysmlv2(cand_ctx["sysml_model"], cand_graph)
+                    cand_lint = lint_sysmlv2(get_resolved_model(cand_ctx), cand_graph)
                     cand_arch: dict[str, Any] = {"traces": [], "gaps": []}
                 else:
                     cand_arch = architecture.build(cand_ctx, records)

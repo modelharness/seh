@@ -695,13 +695,13 @@ def lint_project(
         raise InspectionError("min_score must be between 0 and 100")
 
     from .backends import backend_for_project, get_backend, load_boundary_bindings
+    from .backends.sysmlv2.backend import get_resolved_model
     from .backends.sysmlv2.linter_rules import (
         SYSML_RULES,
         collect_federated_findings,
         collect_sysmlv2_findings,
         lint_sysmlv2,
     )
-    from .backends.sysmlv2.resolver import ResolvedModel
     from .inspection import inside
     from .ir import DEFAULT_MODEL_ID, compose
 
@@ -709,9 +709,7 @@ def lint_project(
     context = backend.model_context(root, workcopy=workcopy)
 
     if cfg.backend == "sysmlv2":
-        resolved = context.get("sysml_model")
-        if not isinstance(resolved, ResolvedModel):
-            raise InspectionError("SysML v2 lint requires a parsed SysML v2 context")
+        resolved = get_resolved_model(context)
         graph = backend.project(context, model_id=DEFAULT_MODEL_ID)
         report = lint_sysmlv2(resolved, graph, disabled_rules=disabled_rules)
     else:
@@ -737,9 +735,9 @@ def lint_project(
             sub_graph = sub_backend.project(sub_ctx, model_id=sub.model_id)
             sub_graphs.append(sub_graph)
             all_bindings.extend(load_boundary_bindings(root, sub))
-            if sub.backend == "sysmlv2" and isinstance(sub_ctx.get("sysml_model"), ResolvedModel):
+            if sub.backend == "sysmlv2":
                 sub_findings.extend(
-                    collect_sysmlv2_findings(sub_ctx["sysml_model"], sub_graph, disabled_rules=disabled_rules)
+                    collect_sysmlv2_findings(get_resolved_model(sub_ctx), sub_graph, disabled_rules=disabled_rules)
                 )
         fed_graph = compose(root_graph, sub_graphs, all_bindings)
         fed_findings = collect_federated_findings(fed_graph, disabled_rules=disabled_rules)

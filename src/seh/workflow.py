@@ -16,8 +16,22 @@ def now():
 
 
 def store(path, value):
-    with path.open("x", encoding="utf-8") as stream:
-        stream.write(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    """Serialize JSON completely in memory, stage to a temp file, and publish atomically.
+
+    Never leaves a 0-byte or partially written file if JSON serialization fails.
+    """
+    if path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing audit file: {path}")
+    payload = json.dumps(value, indent=2, sort_keys=True) + "\n"
+    tmp = path.parent / f".{path.name}.{uuid4().hex[:8]}.tmp"
+    try:
+        with tmp.open("x", encoding="utf-8") as stream:
+            stream.write(payload)
+        tmp.rename(path)
+    except Exception:
+        if tmp.exists():
+            tmp.unlink()
+        raise
 
 
 def run_folder(root, name):

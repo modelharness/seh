@@ -164,11 +164,12 @@ def test_sysmlv2_bounded_apply_preserves_comments_idempotency_and_restore(tmp_pa
     }
 
     # Unreviewed draft without allow_draft is rejected
-    with pytest.raises(InspectionError, match="cannot be applied"):
-        changes.apply_change(tmp_path, {}, proposal, "afc-draft", allow_draft=False)
+    with pytest.raises(InspectionError, match="use --allow-draft"):
+        changes.apply_change(tmp_path, None, proposal, "afc-draft", allow_draft=False, standalone=True)
 
-    receipt = changes.apply_change(tmp_path, {}, proposal, "afc-candidate", allow_draft=True)
+    receipt = changes.apply_change(tmp_path, None, proposal, "afc-candidate", allow_draft=True, standalone=True)
     assert receipt["backend"] == "sysmlv2"
+    assert receipt["mode"] == "standalone_unlinked"
     assert len(receipt["outcomes"]) == 9
     assert receipt["semantic_diagnostics"] == []
 
@@ -203,10 +204,10 @@ def test_sysmlv2_bounded_apply_preserves_comments_idempotency_and_restore(tmp_pa
 
     # 5. Stale base_digest & duplicate destination are rejected cleanly
     with pytest.raises(InspectionError, match="already exists"):
-        changes.apply_change(tmp_path, {}, proposal, "afc-candidate", allow_draft=True)
+        changes.apply_change(tmp_path, None, proposal, "afc-candidate", allow_draft=True, standalone=True)
     stale = {**proposal, "base_digest": "0" * 64}
-    with pytest.raises(InspectionError, match="Stale proposal base_digest"):
-        changes.apply_change(tmp_path, {}, stale, "afc-stale", allow_draft=True)
+    with pytest.raises(InspectionError, match="Stale proposal"):
+        changes.apply_change(tmp_path, None, stale, "afc-stale", allow_draft=True, standalone=True)
 
     # 6. Recoverable checkpoint restores exact original .sysml bytes!
     changes.restore_change(tmp_path, "afc-candidate", "afc-restored")
@@ -260,7 +261,7 @@ def test_sysmlv2_compare_alternatives_and_explorer_bundle(tmp_path: Path) -> Non
     assert not (tmp_path / "work").exists()  # Ephemeral comparison left repo untouched!
 
     # Apply alt-b and build a full offline interactive HTML Explorer comparing reference -> alt-b!
-    changes.apply_change(tmp_path, {}, alt_clean, "alt-b", allow_draft=True)
+    changes.apply_change(tmp_path, None, alt_clean, "alt-b", allow_draft=True, standalone=True)
     summary = explorer.generate(
         tmp_path,
         SimpleNamespace(

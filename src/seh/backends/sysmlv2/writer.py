@@ -1,16 +1,26 @@
 """Bounded, comment- and formatting-preserving CST byte-span writer for SysML v2.
 
-Applies reviewed SEH proposals to isolated ``work/<destination>/`` copies of
-``.sysml`` models by inserting or patching exact source spans from ``parser.py``:
-- Never regenerates untouched files, comments, blank lines, or formatting.
-- Assigns deterministic UUID5 ``@seh::id`` metadata to newly added elements.
-- Re-parses and semantically validates after editing; refuses to publish if any
-  syntax error is introduced.
-- Preserves a full recoverable ``checkpoint/`` and writes ``state.json`` +
-  ``application.json`` + ``semantic-diff.json`` matching SEH's audit contract.
+Enforces the exact same proposal integrity contract across CLI, ``run-workflow``,
+``apply-change``, and ``compare-alternatives``:
+- Requires explicit ``base_digest`` and (in audited mode) validated ``records``,
+  matching ``evidence_digest``, ``requirement_ids``, ``operation_requirements``,
+  and declared ``affected_ids`` + requirement-to-model trace links.
+- Supports an explicit ``standalone=True`` mode (distinctly labeled
+  ``"standalone_unlinked"`` in receipts) when editing without evidence records,
+  still requiring explicit ``base_digest``, valid operation schemas, unique
+  operation IDs, and verified targets.
+- Replaces global text substitutions with token-exact edits at resolved
+  declaration (``name_span``) and reference (``RefOccurrence``) spans, preserving
+  comments, strings, shadowed identifiers, CRLF/LF endings, and unrelated bytes.
+- Persists stable ``@seh::id`` on name-derived symbols during ``rename_element``
+  (or refuses if identity cannot be preserved).
+- Compares pre/post diagnostics by identity and severity; rejects any newly
+  introduced error (``SYS-001``, ``SYS-002``, ``SYS-006``, ``SYS-008``, etc.),
+  unexpected deletions, or outcomes that fail to resolve on reload.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
 import re
 import shutil
@@ -18,7 +28,7 @@ import tempfile
 from typing import Any
 from uuid import UUID, uuid5
 
-from ...evidence import digest
+from ...evidence import digest, operation_requirements, validate_records
 from ...inspection import InspectionError, hashes, verify_reference
 from ...lifecycle import directory, load_state, write_json
 from ..base import load_project_config
@@ -44,6 +54,25 @@ SUPPORTED_ACTIONS: frozenset[str] = frozenset(
     }
 )
 
+_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
+    "add_part": ("parent_id", "name"),
+    "add_action": ("parent_id", "name"),
+    "add_port": ("parent_id", "name"),
+    "add_item": ("parent_id", "name"),
+    "add_attribute": ("parent_id", "name", "value"),
+    "add_allocation": ("parent_id", "source_id", "target_id"),
+    "add_flow": ("parent_id", "source_id", "target_id"),
+    "add_requirement": ("parent_id", "name"),
+    "add_satisfy": ("parent_id", "requirement_id", "target_id"),
+    "add_state": ("parent_id", "name"),
+    "add_transition": ("parent_id", "source_id", "target_id"),
+    "rename_element": ("target_id", "name"),
+}
+
+_ELEMENT_CREATING_ACTIONS: frozenset[str] = frozenset(
+    {"add_part", "add_action", "add_port", "add_item", "add_requirement", "add_state"}
+)
+
 
 def _ident(name: str) -> str:
     """Format a SysML v2 identifier (quote as unrestricted name if needed)."""
@@ -51,6 +80,10 @@ def _ident(name: str) -> str:
         return name
     escaped = name.replace("\\", "\\\\").replace("'", "\\'")
     return f"'{escaped}'"
+
+
+def _newline_style(text: str) -> str:
+    return "\r\n" if "\r\n" in text else "\n"
 
 
 def _format_value(value: Any, unit: str | None = None) -> str:
@@ -78,53 +111,49 @@ def _line_indent(text: str, offset: int) -> str:
 
 
 def _insert_into_block(text: str, sym: SymbolEntry, snippet_lines: list[str]) -> str:
-    """Surgically insert formatted lines at the end of ``sym``'s body without touching existing lines."""
+    """Surgically insert formatted lines at the end of ``sym``'s body preserving line endings and existing lines."""
+    nl = _newline_style(text)
     span = sym.node.span
     parent_indent = _line_indent(text, span.start)
     child_indent = parent_indent + "    "
-    rendered = "\n".join(f"{child_indent}{line}" if line else "" for line in snippet_lines)
+    rendered = nl.join(f"{child_indent}{line}" if line else "" for line in snippet_lines)
 
     if span.body_end is not None:
-        # Insert cleanly before closing brace `}`
         pos = span.body_end
         prefix = text[:pos]
         suffix = text[pos:]
-        # Trim trailing spaces on the closing-brace line so indentation stays crisp
         last_nl = prefix.rfind("\n")
         if last_nl != -1 and prefix[last_nl + 1 :].strip() == "":
             prefix = prefix[: last_nl + 1]
-            closing_indent = parent_indent
-        else:
-            if not prefix.endswith("\n"):
-                prefix += "\n"
-            closing_indent = parent_indent
-        return f"{prefix}{rendered}\n{closing_indent}{suffix}"
+        elif not prefix.endswith("\n"):
+            prefix += nl
+        return f"{prefix}{rendered}{nl}{parent_indent}{suffix}"
 
-    # Semicolon-terminated declaration (`part foo;`) -> expand to `{ ... }` in place!
     end = span.end
     if end > 0 and text[end - 1] == ";":
-        prefix = text[: end - 1].rstrip()
+        prefix = text[: end - 1].rstrip(" \t")
         suffix = text[end:]
-        return f"{prefix} {{\n{rendered}\n{parent_indent}}}{suffix}"
+        return f"{prefix} {{{nl}{rendered}{nl}{parent_indent}}}{suffix}"
     raise InspectionError(f"Cannot insert child into '{sym.qualified_name}': unsupported block termination")
 
 
-def _rename_symbol(text: str, sym: SymbolEntry, new_name: str) -> str:
-    """Surgically replace the declared identifier token inside ``sym``'s header span."""
-    span = sym.node.span
-    header_end = span.body_start if span.body_start is not None else span.end
-    header = text[span.start : header_end]
-    old_token = _ident(sym.name)
-    new_token = _ident(new_name)
-    idx = header.find(old_token)
-    if idx == -1:
-        idx = header.find(sym.name)
-        old_token = sym.name
-    if idx == -1:
-        raise InspectionError(f"Unable to locate identifier '{sym.name}' in header of '{sym.qualified_name}'")
-    abs_start = span.start + idx
-    abs_end = abs_start + len(old_token)
-    return text[:abs_start] + new_token + text[abs_end:]
+def _persist_explicit_id_edit(text: str, sym: SymbolEntry) -> str:
+    """Persist ``@seh::id { value = "<sym.id>"; }`` inside ``sym`` so its identity survives rename."""
+    escaped = sym.id.replace("\\", "\\\\").replace('"', '\\"')
+    return _insert_into_block(text, sym, [f'@seh::id {{ value = "{escaped}"; }}'])
+
+
+def _apply_span_replacements(text: str, edits: list[tuple[int, int, str]]) -> str:
+    """Apply non-overlapping ``(start, end, replacement)`` edits in reverse offset order."""
+    ordered = sorted(edits, key=lambda item: (item[0], item[1]), reverse=True)
+    last_start: int | None = None
+    out = text
+    for start, end, repl in ordered:
+        if last_start is not None and end > last_start:
+            raise InspectionError(f"Overlapping token edit spans: [{start}:{end}] overlaps [{last_start}:...]")
+        out = out[:start] + repl + out[end:]
+        last_start = start
+    return out
 
 
 def _format_attrs_lines(attributes: dict[str, Any] | None, units: dict[str, str] | None = None) -> list[str]:
@@ -137,6 +166,159 @@ def _format_attrs_lines(attributes: dict[str, Any] | None, units: dict[str, str]
     return lines
 
 
+def validate_sysmlv2_proposal(
+    proposal: dict[str, Any],
+    records: dict[str, Any] | None,
+    context: dict[str, Any],
+    *,
+    standalone: bool = False,
+) -> dict[str, Any]:
+    """Validate a SysML v2 proposal against the strict SEH engineering contract.
+
+    Shared by ``evidence.validate_proposal``, ``workflow.run``,
+    ``changes.apply_change``, ``alternatives.compare_alternatives``, and
+    ``apply_sysmlv2_proposal``.
+    """
+    errors: list[str] = []
+
+    if not isinstance(proposal, dict):
+        return {"passed": False, "errors": ["Proposal must be a JSON object"]}
+    if proposal.get("schema_version") != 1:
+        errors.append("Proposal schema_version must be 1")
+    if not isinstance(proposal.get("id"), str) or not proposal["id"].strip():
+        errors.append("Proposal must define a non-empty string 'id'")
+    status = proposal.get("status")
+    if status not in ("draft", "reviewed"):
+        errors.append(f"Proposal status must be 'draft' or 'reviewed', got {status!r}")
+
+    base_digest = proposal.get("base_digest")
+    if not isinstance(base_digest, str) or not base_digest.strip():
+        errors.append("Proposal missing required 'base_digest'")
+    elif base_digest != context.get("base_digest"):
+        errors.append("Stale proposal: model base digest differs")
+
+    ops = proposal.get("operations")
+    if not isinstance(ops, list) or not ops:
+        errors.append("Proposal must define a non-empty 'operations' list")
+        ops = []
+
+    # Audited mode enforces full evidence digest, requirement scope, affected_ids, and trace links!
+    bindings: dict[str, list[str]] = {}
+    affected_set: set[str] = set()
+    if not standalone:
+        if records is None:
+            errors.append("Audited proposal requires evidence records (or explicitly select standalone mode)")
+        else:
+            rec_check = validate_records(records, context)
+            errors.extend(rec_check["errors"])
+            ev_digest = proposal.get("evidence_digest")
+            if not isinstance(ev_digest, str) or not ev_digest.strip():
+                errors.append("Proposal missing required 'evidence_digest'")
+            elif ev_digest != digest(records):
+                errors.append("Stale proposal: evidence digest differs")
+
+            req_ids = proposal.get("requirement_ids")
+            if not isinstance(req_ids, list) or not req_ids:
+                errors.append("Audited proposal must declare non-empty 'requirement_ids'")
+            else:
+                req_map = {row["id"]: row for row in records.get("requirements", [])}
+                for rid in req_ids:
+                    if rid not in req_map or req_map[rid].get("status") == "rejected":
+                        errors.append(f"Unknown or rejected requirement: {rid}")
+                if ops:
+                    bindings = operation_requirements(proposal)
+                    op_id_set = {str(op.get("id", "")) for op in ops if op.get("id")}
+                    covered = {rid for ids in bindings.values() for rid in ids}
+                    if set(bindings) != op_id_set or covered != set(req_ids):
+                        errors.append(
+                            "operation_requirements must map every operation and cover exactly the proposal requirements"
+                        )
+
+            affected = proposal.get("affected_ids")
+            if not isinstance(affected, list) or not affected:
+                errors.append("Audited proposal must declare non-empty 'affected_ids'")
+            else:
+                affected_set = set(affected)
+                for aid in affected:
+                    if aid not in context["nodes"]:
+                        errors.append(f"Dangling affected model ID: {aid}")
+
+    # Validate each operation schema, unique op IDs, and explicit @OP references
+    seen_op_ids: set[str] = set()
+    created_virtual: set[str] = set()
+    nodes = context.get("nodes", {})
+
+    for idx, op in enumerate(ops, start=1):
+        if not isinstance(op, dict):
+            errors.append(f"Operation #{idx} must be a JSON object")
+            continue
+        op_id = op.get("id")
+        if not isinstance(op_id, str) or not op_id.strip():
+            errors.append(f"Operation #{idx} missing required string 'id'")
+            op_id = f"<op-{idx}>"
+        elif op_id in seen_op_ids:
+            errors.append(f"Duplicate operation ID: {op_id}")
+        else:
+            seen_op_ids.add(op_id)
+
+        action = op.get("action")
+        if not isinstance(action, str) or action not in SUPPORTED_ACTIONS:
+            errors.append(f"{op_id}: unsupported SysML v2 action {action!r}")
+            continue
+
+        for req_field in _REQUIRED_FIELDS[action]:
+            val = op.get(req_field)
+            if val is None or (isinstance(val, str) and not val.strip()):
+                errors.append(f"{op_id}: missing required field '{req_field}' for {action}")
+
+        # Verify all *_id references resolve explicitly (no list-order guessing!)
+        for field_name, val in op.items():
+            if not field_name.endswith("_id") or not isinstance(val, str):
+                continue
+            if val.startswith("@"):
+                ref_op = val[1:]
+                if ref_op not in created_virtual:
+                    errors.append(f"{op_id}: unknown or forward operation reference '{val}'")
+                continue
+            if val not in nodes:
+                errors.append(f"{op_id}: unknown target ID '{val}' in '{field_name}'")
+                continue
+            if not standalone:
+                if val not in affected_set:
+                    errors.append(f"{op_id}: target missing from affected_ids: {val}")
+                if records is not None:
+                    for rid in bindings.get(op_id, []):
+                        if not any(
+                            lk["record_id"] == rid and lk["model_id"] == val and lk["status"] != "rejected"
+                            for lk in records.get("links", [])
+                        ):
+                            errors.append(
+                                f"{op_id}: target lacks explicit requirement-to-model link: {val} for {rid}"
+                            )
+
+        if action == "rename_element":
+            tid = op.get("target_id")
+            if isinstance(tid, str) and tid in nodes:
+                node_info = nodes[tid]
+                if not node_info.get("has_explicit_id") and op.get("preserve_identity") is False:
+                    errors.append(
+                        f"{op_id}: refusing rename of name-derived element '{tid}' with preserve_identity=False"
+                    )
+
+        created_virtual.add(op_id)
+
+    return {
+        "passed": not errors,
+        "errors": sorted(set(errors)),
+        "backend": "sysmlv2",
+        "mode": "standalone_unlinked" if standalone else "audited_engineering",
+        "operations_count": len(ops),
+        "base_digest": context.get("base_digest"),
+        "evidence_digest": digest(records) if records is not None else None,
+        "proposal_digest": digest(proposal),
+    }
+
+
 def _render_operation(
     op: dict[str, Any],
     *,
@@ -144,7 +326,7 @@ def _render_operation(
     resolved: ResolvedModel,
     resolve_ref_id: Any,
 ) -> tuple[SymbolEntry, list[str], str | None]:
-    """Return ``(parent_symbol, snippet_lines, rename_target_name)`` for one bounded operation."""
+    """Return ``(target_symbol, snippet_lines, rename_target_name)`` for one bounded operation."""
     action = str(op.get("action", ""))
     if action not in SUPPORTED_ACTIONS:
         raise InspectionError(f"Unsupported SysML v2 operation action: '{action}'")
@@ -265,6 +447,91 @@ def _render_operation(
     raise InspectionError(f"Unhandled SysML v2 action: '{action}'")
 
 
+def _error_keys(resolved: ResolvedModel) -> set[tuple[str, str, str]]:
+    keys: set[tuple[str, str, str]] = set()
+    for syn in resolved.syntax_diagnostics:
+        keys.add(("SYS-001", f"{syn.file}:{syn.line}:{syn.col}", syn.message))
+    for sem in resolved.semantic_diagnostics:
+        if sem.severity == "error":
+            keys.add((sem.code, sem.element_id, sem.message))
+    return keys
+
+
+def _perform_token_exact_rename(
+    project_dir: Path,
+    resolved: ResolvedModel,
+    target_sym: SymbolEntry,
+    new_name: str,
+    *,
+    preserve_identity: bool = True,
+) -> None:
+    """Rename ``target_sym`` using exact declaration ``name_span`` and resolved ``RefOccurrence`` spans.
+
+    - Never performs global regex substitution (comments, strings, and shadowed
+      identifiers in other packages remain byte-for-byte untouched).
+    - Preserves ``\\r\\n`` vs ``\\n`` line endings byte-for-byte.
+    - If ``target_sym`` or any of its descendants has a name-derived ID,
+      persists its stable ``@seh::id`` inside the declaration first (or refuses
+      when ``preserve_identity=False``) so no element identity is lost on rename.
+    """
+    if target_sym.node.name_span is None:
+        raise InspectionError(f"Cannot rename '{target_sym.qualified_name}': declaration has no name token span")
+
+    # Step A: Persist stable @seh::id on target_sym and any name-derived descendants (deepest first!)
+    prefix_q = target_sym.qualified_name + "::"
+    needs_id_ids = [
+        sym.id
+        for sym in resolved.symbols.values()
+        if not sym.has_explicit_id
+        and (sym.id == target_sym.id or sym.qualified_name.startswith(prefix_q))
+    ]
+    if needs_id_ids:
+        if not preserve_identity:
+            raise InspectionError(
+                f"Refusing rename of '{target_sym.id}': name-derived identities would change ({', '.join(needs_id_ids)})."
+            )
+        # Persist from deepest child up to target_sym, re-resolving after each insertion so spans stay exact.
+        ordered_ids = sorted(needs_id_ids, key=lambda sid: resolved.symbols[sid].qualified_name.count("::"), reverse=True)
+        for sid in ordered_ids:
+            cur_sym = resolved.symbols.get(sid)
+            if cur_sym is None or cur_sym.has_explicit_id:
+                continue
+            fpath = project_dir / cur_sym.node.span.file
+            raw_text = fpath.read_bytes().decode("utf-8")
+            persisted = _persist_explicit_id_edit(raw_text, cur_sym)
+            fpath.write_bytes(persisted.encode("utf-8"))
+            resolved = resolve_path(project_dir)
+
+        refreshed = resolved.symbols.get(target_sym.id)
+        if refreshed is None or refreshed.node.name_span is None:
+            raise InspectionError(f"Failed to preserve identity for '{target_sym.id}' during rename")
+        target_sym = refreshed
+
+    new_token = _ident(new_name)
+    edits_by_file: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
+
+    # Declaration identifier token
+    assert target_sym.node.name_span is not None
+    decl_sp = target_sym.node.name_span
+    edits_by_file[decl_sp.file].append((decl_sp.start, decl_sp.end, new_token))
+
+    # Every resolved reference segment pointing at target_sym.id across ALL project files
+    seen_spans: set[tuple[str, int, int]] = {(decl_sp.file, decl_sp.start, decl_sp.end)}
+    for ref in resolved.references:
+        if ref.target_id != target_sym.id or ref.is_short_name:
+            continue
+        key = (ref.file, ref.start, ref.end)
+        if key in seen_spans:
+            continue
+        seen_spans.add(key)
+        edits_by_file[ref.file].append((ref.start, ref.end, new_token))
+
+    for rel_file, edits in sorted(edits_by_file.items()):
+        fpath = project_dir / rel_file
+        raw = fpath.read_bytes().decode("utf-8")
+        fpath.write_bytes(_apply_span_replacements(raw, edits).encode("utf-8"))
+
+
 def apply_sysmlv2_proposal(
     root: Path,
     records: dict[str, Any] | None,
@@ -273,14 +540,13 @@ def apply_sysmlv2_proposal(
     source_workcopy: str | None = None,
     *,
     allow_draft: bool = False,
+    standalone: bool = False,
 ) -> dict[str, Any]:
-    """Apply a bounded SysML v2 proposal into a brand-new isolated workcopy."""
+    """Apply a validated, bounded SysML v2 proposal into a brand-new isolated workcopy."""
     root = root.resolve()
     status = proposal.get("status", "draft")
     if status != "reviewed" and not (allow_draft and status == "draft"):
         raise InspectionError(f"Proposal status '{status}' cannot be applied (use reviewed status or allow_draft=True)")
-    if not proposal.get("id") or not isinstance(proposal.get("operations"), list) or not proposal["operations"]:
-        raise InspectionError("SysML v2 proposal must define 'id' and a non-empty 'operations' list")
 
     target = directory(root, destination)
     if target.exists():
@@ -299,13 +565,31 @@ def apply_sysmlv2_proposal(
         origin = "reference"
 
     base_digest = digest(before_hashes)
-    if proposal.get("base_digest") and proposal["base_digest"] != base_digest:
-        raise InspectionError(
-            f"Stale proposal base_digest: expected {base_digest}, got {proposal['base_digest']}"
-        )
-
-    before_resolved = resolve_path(source_dir / entry_rel if (source_dir / entry_rel).is_file() else source_dir)
+    before_resolved = resolve_path(source_dir)
     before_graph = project_to_ir(before_resolved, model_digest=base_digest)
+    before_errors = _error_keys(before_resolved)
+
+    # Build strict validation context from the verified source
+    val_context = {
+        "base_digest": base_digest,
+        "backend": "sysmlv2",
+        "nodes": {
+            sym.id: {
+                "id": sym.id,
+                "name": sym.name,
+                "type": f"sysml:{sym.kind}{'_def' if sym.is_definition else ''}",
+                "resource": sym.node.span.file,
+                "qualified_name": sym.qualified_name,
+                "has_explicit_id": sym.has_explicit_id,
+            }
+            for sym in before_resolved.symbols.values()
+        },
+        "edges": [],
+        "unresolved_references": [],
+    }
+    check = validate_sysmlv2_proposal(proposal, records, val_context, standalone=standalone)
+    if not check["passed"]:
+        raise InspectionError("; ".join(check["errors"]))
 
     with tempfile.TemporaryDirectory(prefix=".seh-sysml-stage-", dir=target.parent) as tmp:
         stage = Path(tmp) / "bundle"
@@ -317,7 +601,6 @@ def apply_sysmlv2_proposal(
         if hashes(checkpoint_dir) != before_hashes or hashes(project_dir) != before_hashes:
             raise InspectionError("Source .sysml files changed during staging")
 
-        entry_file = project_dir / entry_rel
         op_created: dict[str, str] = {}
         outcomes: list[dict[str, Any]] = []
 
@@ -330,11 +613,10 @@ def apply_sysmlv2_proposal(
                 return op_created[ref_op]
             return val
 
-        for idx, op in enumerate(proposal["operations"], start=1):
-            op_id = str(op.get("id") or f"OP-{idx:02d}")
-            action = str(op.get("action", ""))
-            # Re-parse current project state before each operation so byte spans stay exact!
-            current_resolved = resolve_path(entry_file if entry_file.is_file() else project_dir)
+        for op in proposal["operations"]:
+            op_id = str(op["id"])
+            action = str(op["action"])
+            current_resolved = resolve_path(project_dir)
             elem_uid = str(uuid5(SYSML_NAMESPACE, f"{proposal['id']}:{op_id}:{base_digest}"))
 
             target_sym, snippet_lines, rename_to = _render_operation(
@@ -345,31 +627,22 @@ def apply_sysmlv2_proposal(
             )
 
             rel_file = target_sym.node.span.file
-            file_path = project_dir / rel_file
-            original_text = file_path.read_text(encoding="utf-8")
-
             if rename_to is not None:
-                updated_text = _rename_symbol(original_text, target_sym, rename_to)
-                file_path.write_text(updated_text, encoding="utf-8")
-                # Propagate qualified/dotted references across staged .sysml files (safe refactor!)
-                old_qname = target_sym.qualified_name
-                new_qname = f"{target_sym.scope}::{rename_to}" if target_sym.scope else rename_to
-                ref_pairs: list[tuple[str, str]] = [(old_qname, new_qname)]
-                if target_sym.parent_id and target_sym.parent_id in current_resolved.symbols:
-                    p_name = current_resolved.symbols[target_sym.parent_id].name
-                    ref_pairs.append((f"{p_name}.{target_sym.name}", f"{p_name}.{rename_to}"))
-                for sysml_file in sorted(project_dir.rglob("*.sysml")):
-                    body_txt = sysml_file.read_text(encoding="utf-8")
-                    patched = body_txt
-                    for old_ref, new_ref in ref_pairs:
-                        patched = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(old_ref)}(?![A-Za-z0-9_])", new_ref, patched)
-                    if patched != body_txt:
-                        sysml_file.write_text(patched, encoding="utf-8")
+                _perform_token_exact_rename(
+                    project_dir,
+                    current_resolved,
+                    target_sym,
+                    rename_to,
+                    preserve_identity=bool(op.get("preserve_identity", True)),
+                )
                 result_id = target_sym.id
             else:
+                file_path = project_dir / rel_file
+                original_text = file_path.read_bytes().decode("utf-8")
                 updated_text = _insert_into_block(original_text, target_sym, snippet_lines)
-                file_path.write_text(updated_text, encoding="utf-8")
+                file_path.write_bytes(updated_text.encode("utf-8"))
                 result_id = elem_uid
+
             op_created[op_id] = result_id
             outcomes.append(
                 {
@@ -381,22 +654,42 @@ def apply_sysmlv2_proposal(
                 }
             )
 
-        # Verify post-edit parse & semantic integrity before publishing!
-        after_resolved = resolve_path(entry_file if entry_file.is_file() else project_dir)
-        if after_resolved.syntax_diagnostics:
-            first = after_resolved.syntax_diagnostics[0]
-            raise InspectionError(
-                f"Edited SysML v2 failed post-write syntax check at {first.file}:{first.line}:{first.col}: {first.message}"
-            )
+        # Post-write reload, diagnostic regression gate, and outcome resolution verification!
+        after_resolved = resolve_path(project_dir)
+        after_errors = _error_keys(after_resolved)
+        introduced_errors = sorted(after_errors - before_errors)
+        if introduced_errors:
+            formatted = "; ".join(f"{code} ({loc}): {msg}" for code, loc, msg in introduced_errors[:5])
+            raise InspectionError(f"Proposal introduced {len(introduced_errors)} SysML v2 error(s): {formatted}")
+
+        # Verify every created/renamed element outcome resolves cleanly on reload!
+        for outcome in outcomes:
+            act = outcome["action"]
+            oid = outcome["id"]
+            if act in _ELEMENT_CREATING_ACTIONS or act == "rename_element":
+                if oid not in after_resolved.symbols:
+                    raise InspectionError(
+                        f"Outcome '{outcome['operation']}' ({act}) element ID '{oid}' did not resolve on reload"
+                    )
+
         after_hashes = hashes(project_dir)
         after_digest = digest(after_hashes)
         after_graph = project_to_ir(after_resolved, model_digest=after_digest)
         sem_diff = diff_graphs(before_graph, after_graph, source_workcopy or "reference", destination)
 
+        if sem_diff["summary"]["removed_elements"] > 0:
+            removed_ids = [e["id"] for e in sem_diff["removed_elements"]]
+            raise InspectionError(
+                f"Unexpected element deletion during bounded SysML v2 application: {', '.join(removed_ids)}"
+            )
+
         receipt: dict[str, Any] = {
             "schema_version": 1,
             "backend": "sysmlv2",
+            "mode": "standalone_unlinked" if standalone else "audited_engineering",
             "proposal_id": proposal["id"],
+            "proposal_digest": digest(proposal),
+            "evidence_digest": digest(records) if records is not None else None,
             "workcopy": destination,
             "origin": origin,
             "base_digest": base_digest,

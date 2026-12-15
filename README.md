@@ -61,6 +61,7 @@ Activate the virtual environment to use the `seh` and `seh-mcp` commands directl
 | Compare native validation results or generate editable diagrams | [Engineering checks](docs/engineering-checks.md) and [diagram automation](docs/native-diagrams.md) |
 | Generate specifications or exchange requirements | [Specifications and trade studies](docs/specifications-and-trade-studies.md) and [report bundles](docs/reporting.md) |
 | Review the audit chain and optional OpenSSH signatures | [Governance](docs/enterprise-governance.md) |
+| Experimental OMG SysML v2 backend, LSP, SysON bridge & Arcadia+SysML v2 federation | [SysML v2 support & compliance matrix](docs/sysmlv2-support-matrix.md) |
 
 Save and close a connected Capella project before any external update. SEH keeps full checkpoints and compares saved revisions to protect manual edits. Project evidence and exported reports can contain engineering data. Review them before sharing.
 

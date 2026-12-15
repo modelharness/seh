@@ -314,6 +314,7 @@ def main(argv=None) -> int:
     syson_pull.add_argument("--project-id", required=True)
     syson_pull.add_argument("--destination", required=True)
     syson_pull.add_argument("--commit-id")
+    syson_pull.add_argument("--branch-id")
     syson_pull.add_argument("--filename", default="model.sysml")
     syson_pull.add_argument("--token")
     syson_pull.add_argument("--project-root", type=Path)
@@ -322,14 +323,17 @@ def main(argv=None) -> int:
     syson_diff.add_argument("--url", required=True)
     syson_diff.add_argument("--project-id", required=True)
     syson_diff.add_argument("--commit-id")
+    syson_diff.add_argument("--branch-id")
     syson_diff.add_argument("--workcopy")
     syson_diff.add_argument("--token")
     syson_diff.add_argument("--project-root", type=Path)
     syson_diff.add_argument("--json", action="store_true")
-    syson_push = commands.add_parser("syson-push", help="Validate and push a local SysML v2 workcopy to an Eclipse SysON server")
+    syson_push = commands.add_parser("syson-push", help="Capability-gated push of a validated SysML v2 workcopy to a remote server")
     syson_push.add_argument("--url", required=True)
     syson_push.add_argument("--project-id", required=True)
     syson_push.add_argument("--workcopy", required=True)
+    syson_push.add_argument("--base-commit-id", required=True, help="Expected remote head commit ID before pushing")
+    syson_push.add_argument("--confirm-remote-write", action="store_true", help="Explicit opt-in required to mutate a remote server")
     syson_push.add_argument("--message", default="SEH audited SysML v2 commit")
     syson_push.add_argument("--token")
     syson_push.add_argument("--project-root", type=Path)
@@ -605,6 +609,7 @@ def main(argv=None) -> int:
                 args.project_id,
                 args.destination,
                 commit_id=args.commit_id,
+                branch_id=args.branch_id,
                 filename=args.filename,
             )
         elif args.command == "syson-diff":
@@ -617,6 +622,7 @@ def main(argv=None) -> int:
                 args.project_id,
                 workcopy=args.workcopy,
                 commit_id=args.commit_id,
+                branch_id=args.branch_id,
             )
         elif args.command == "syson-push":
             from .backends.sysmlv2.syson import SysONClient, push_workcopy
@@ -628,6 +634,8 @@ def main(argv=None) -> int:
                 args.project_id,
                 args.workcopy,
                 message=args.message,
+                expected_base_commit_id=args.base_commit_id,
+                confirm_remote_write=args.confirm_remote_write,
             )
         elif args.command == "inspect":
             report = inspect_project(root, args.workcopy)

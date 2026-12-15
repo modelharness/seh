@@ -1,0 +1,60 @@
+# SEH SysML v2 Support & Compliance Matrix
+
+> **Status:** Experimental backend (`backend = "sysmlv2"`). SEH does **not** claim full OMG SysML 2.0 / KerML conformance or independent native OMG validation. Language parsing, semantic resolution, Eclipse SysON REST interoperability, and native validation are tracked independently below.
+
+---
+
+## 1. Textual Syntax & CST Parsing (`src/seh/backends/sysmlv2/parser.py`)
+
+| Construct | Status | Notes |
+| :--- | :---: | :--- |
+| `package`, `private/public import` (`Pkg::*`, `Pkg::Name`) | **Supported** | Multi-file resolution across all `.sysml` files in the verified project directory |
+| `part def` / `part`, `#hardware`, `#actor`, `: Type`, `:> Base`, `:>> Redef`, `[mult]` | **Supported** | Exact `span` and identifier `name_span` tracked; CRLF and LF preserved |
+| `port def` / `port` (`in`/`out`/`inout`, conjugate `~Type`) | **Supported** | Automatic `item_type` & direction inference from `PortDefinition` |
+| `item def` / `item`, `attribute` with numeric `[unit]` brackets | **Supported** | Extracts numeric values & units (e.g. `90 [MMAC/s]`, `1.8 [ms]`) |
+| `action def` / `action`, `perform action` / `perform` | **Supported** | Maps inline `perform action` and explicit `allocate` to allocations |
+| `flow [name] [of Item] from a to b`, `connection` / `interface connect a to b` | **Supported** | Supports dotted port chains (`a.out` -> `b.in`) |
+| `allocation def` / `allocate a to b` | **Supported** | Maps `action -> part` to allocation, `part -> #hardware` to deployment |
+| `requirement def` / `requirement <'ID'>`, `doc /* ... */`, `satisfy`, `verify` | **Supported** | Short names `<'REQ-01'>` indexed and resolved |
+| `state def` / `state`, `entry`/`do`/`exit`, `transition first ... accept ... if ... then ...` | **Supported** | Projected into SEH State Machine viewpoints |
+| `use case def` / `use case`, `actor`, `subject`, `include use case` | **Supported** | Projected into SEH Capability viewpoints |
+| `@seh::id { value = "..."; }` explicit identity annotation | **Supported** | Duplicate `@seh::id` and duplicate qualified names rejected (`SYS-008`) |
+| Unrestricted `'quoted identifiers'`, `//` and `/* ... */` comments | **Supported** | Preserved across surgical CST writes |
+| `constraint`, `calc`, `view`/`viewpoint`, `verification`, `metadata def` | **Partial** | Parsed into CST nodes; expressions/evaluations are not executed |
+| Full OMG KerML expression language, `analysis`, `case`, `variant`/`variation` tables, `filter`, `render`, `expose` | **Unsupported** | Planned for future milestones; not evaluated |
+
+---
+
+## 2. Semantic Resolution & Standard Libraries (`src/seh/backends/sysmlv2/resolver.py`)
+
+| Capability | Status | Notes |
+| :--- | :---: | :--- |
+| Multi-file project resolution (same file set across `inspect`, `lint`, `writer`, `syson`, `lsp`) | **Supported** | Reports `files_verified` and `files_analyzed` separately |
+| Lexical scoping, wildcard & direct imports, dotted feature chains | **Supported** | Exact `RefOccurrence` token spans tracked for every resolved reference |
+| Duplicate qualified name & duplicate `@seh::id` collision detection | **Supported** | Emits `SYS-008` with both colliding source spans; never overwrites |
+| OMG Standard Libraries (`ScalarValues`, `ISQ`, `SI`, `SysML` kernel library) | **Partial** | Common scalar/unit type names (`Real`, `Integer`, `Boolean`, `String`, `ISQ`, `SI`) recognized; full KerML/ISQ library loading & dimensional unit algebra are **not** implemented |
+| Independent OMG SysML 2.0 native validator | **Not Run** | SEH's `SYS-001..SYS-008` linter is a deterministic static check, **not** an OMG conformance certification |
+
+---
+
+## 3. Bounded Editing, Auditability & Federation (`writer.py`, `workflow.py`, `ir.py`)
+
+| Capability | Status | Notes |
+| :--- | :---: | :--- |
+| Audited `seh run-workflow` & `seh apply-change` | **Supported** | Same strict contract as Capella: explicit `base_digest`, `evidence_digest`, `requirement_ids`, `operation_requirements`, `affected_ids`, trace links, atomic `run.json`, recoverable `checkpoint/` |
+| Explicit standalone edits (`standalone=True`) | **Supported** | Clearly labeled `"mode": "standalone_unlinked"` in receipts; still enforces explicit `base_digest`, valid schema, unique op IDs, and zero newly introduced errors |
+| Token-exact reference-safe `rename_element` | **Supported** | Rewrites declaration `name_span` + resolved `RefOccurrence` spans only (comments, strings, and shadowed names untouched); persists stable `@seh::id` on name-derived symbols or refuses when `preserve_identity=False` |
+| Federated Arcadia (Capella system) + SysML v2 (subsystems) | **Supported** | Explicit `[[subsystems]]` mount + boundary contracts (`FED-001..FED-004` ICD drift detection); read-only boundary composition (no bidirectional sync) |
+| Interactive Explorer (`seh explore`) | **Supported** | Layerless SysML v2 overview, structure, interfaces, SVG graph, quality scorecard, diff, and honest coverage reporting (`layerless_sysmlv2`) |
+| Interactive Workbench drafting (`seh serve` Capella layer form) | **Unsupported** | Explicitly disabled for SysML v2; submit proposals via `seh run-workflow` or `seh apply-change` |
+
+---
+
+## 4. Editor LSP (`seh lsp`) & Eclipse SysON Interoperability (`syson.py`)
+
+| Capability | Status | Notes |
+| :--- | :---: | :--- |
+| `seh lsp` (JSON-RPC 2.0 stdio, LSP 3.17 UTF-16 coordinates) | **Supported** | Live `SYS-001..SYS-008` diagnostics, scoped hover, `name_span` `documentSymbol`, and cross-file `definition` (handles supplementary Unicode & `'quoted names'`) |
+| OMG Systems Modeling API v2 Read (`GET /projects`, `/branches`, `/commits`, `/elements`, pagination) | **Supported** | Verified against in-memory mock transport; live server read/compare requires an external SysON instance |
+| Loss-aware OMG JSON fallback rendering | **Supported** | Preserves ownership, typing, ports, connections, allocations; records `lost_kinds`/`lost_ids` and blocks pushing lossy baselines (`writable_baseline=False`) |
+| Remote commit push (`seh syson-push`) | **Capability-Gated** | Disabled by default unless `--confirm-remote-write` is passed AND server advertises commit creation AND `--base-commit-id` matches head AND read-back succeeds. Note: **Eclipse SysON 2026.9 documents a single commit per project** where additional commit creation is unavailable |

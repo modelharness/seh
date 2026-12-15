@@ -2,11 +2,11 @@
 
 Parses standard SysML v2 textual notation (``.sysml`` files, including Eclipse
 SysON textual exports) into a structured CST with exact character offsets and
-line/column spans. Exact byte spans power:
-- accurate syntax/semantic diagnostics (Phase 2 & LSP),
-- deterministic IR projection (components, hardware nodes, actions, ports,
-  flows, connections, allocations, requirements, states, use cases), and
-- comment- and formatting-preserving surgical edits (Phase 3).
+line/column spans for declarations, identifier tokens (``name_span``), and
+reference tokens (``ref_spans``). Exact spans power:
+- accurate syntax/semantic diagnostics and UTF-16 LSP navigation,
+- deterministic IR projection across multi-file projects, and
+- token-exact, comment- and formatting-preserving surgical edits.
 """
 from __future__ import annotations
 
@@ -77,7 +77,9 @@ class SysMLNode:
     kind: str
     name: str
     span: Span
+    name_span: Span | None = None
     short_name: str | None = None
+    short_name_span: Span | None = None
     is_definition: bool = False
     direction: str | None = None
     modifiers: list[str] = field(default_factory=list)
@@ -91,6 +93,7 @@ class SysMLNode:
     unit: str | None = None
     doc: str = ""
     props: dict[str, Any] = field(default_factory=dict)
+    ref_spans: dict[str, list[Span]] = field(default_factory=dict)
     children: list[SysMLNode] = field(default_factory=list)
 
 
@@ -135,7 +138,7 @@ _DEF_KINDS = frozenset(
 
 
 def tokenize(text: str, filename: str = "<memory>") -> tuple[list[Token], list[SyntaxDiagnostic]]:
-    """Lex SysML v2 textual notation into tokens (preserving doc block comments)."""
+    """Lex SysML v2 textual notation into tokens (preserving doc block comments and CRLF offsets)."""
     tokens: list[Token] = []
     diags: list[SyntaxDiagnostic] = []
     n = len(text)
@@ -350,29 +353,34 @@ class _Parser:
             line=start_tok.line,
             col=start_tok.col,
             end_line=end_tok.line,
-            end_col=end_tok.col + max(1, end_tok.end - end_tok.start),
+            end_col=end_tok.col + max(0, end_tok.end - end_tok.start),
             body_start=body_start,
             body_end=body_end,
         )
 
-    def parse_qualified_name(self) -> str:
-        """Parse ``A::B::C`` or ``a.b.c`` or wildcard ``Pkg::*``."""
-        parts: list[str] = []
+    def _tok_span(self, tok: Token) -> Span:
+        return self._make_span(tok, tok)
+
+    def parse_qualified_name_with_span(self) -> tuple[str, Span | None]:
+        """Parse ``A::B::C``, ``a.b.c``, or wildcard ``Pkg::*`` and return ``(name, span)``."""
         tok = self.peek()
         if tok.kind not in ("IDENT", "QUOTED_IDENT"):
-            return ""
-        parts.append(self.next().value)
+            return "", None
+        first_tok = self.next()
+        last_tok = first_tok
+        parts: list[str] = [first_tok.value]
         while True:
             nxt = self.peek()
             if nxt.kind == "OP" and nxt.value in ("::", "."):
                 sep = self.next().value
                 after = self.peek()
                 if after.kind in ("IDENT", "QUOTED_IDENT"):
-                    parts.append(sep + self.next().value)
+                    last_tok = self.next()
+                    parts.append(sep + last_tok.value)
                 elif after.kind == "OP" and after.value == "*":
-                    self.next()
+                    last_tok = self.next()
                     if self.peek().kind == "OP" and self.peek().value == "*":
-                        self.next()
+                        last_tok = self.next()
                         parts.append(sep + "**")
                     else:
                         parts.append(sep + "*")
@@ -380,18 +388,25 @@ class _Parser:
                     break
             else:
                 break
-        return "".join(parts)
+        return "".join(parts), self._make_span(first_tok, last_tok)
 
-    def parse_short_name(self) -> str | None:
+    def parse_qualified_name(self) -> str:
+        name, _ = self.parse_qualified_name_with_span()
+        return name
+
+    def parse_short_name(self) -> tuple[str | None, Span | None]:
         if not self.match_op("<"):
-            return None
+            return None, None
         tok = self.peek()
         short: str | None = None
+        short_span: Span | None = None
         if tok.kind in ("IDENT", "QUOTED_IDENT", "STRING", "NUMBER"):
-            short = self.next().value
+            consumed = self.next()
+            short = consumed.value
+            short_span = self._tok_span(consumed)
         if not self.match_op(">"):
             self.error(self.peek(), "Expected '>' after short name")
-        return short
+        return short, short_span
 
     def parse_multiplicity(self) -> str | None:
         if not self.match_op("["):
@@ -458,7 +473,6 @@ class _Parser:
         return [], "", tok, None, None
 
     def _consume_doc_comment(self) -> str:
-        # Optional doc name before comment
         if self.peek_raw().kind in ("IDENT", "QUOTED_IDENT"):
             self.next()
         tok = self.peek_raw()
@@ -498,17 +512,17 @@ class _Parser:
         # Standalone metadata annotation: @seh::id { value = "..."; } or @Tag;
         if start_tok.kind == "OP" and start_tok.value == "@":
             self.next()
-            meta_name = self.parse_qualified_name()
+            meta_name, meta_span = self.parse_qualified_name_with_span()
             children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
             return SysMLNode(
                 kind="metadata_annotation",
                 name=meta_name,
+                name_span=meta_span,
                 span=self._make_span(start_tok, end_tok, bstart, bend),
                 doc=doc,
                 children=children,
             )
 
-        # Prefix metadata tags (#hardware #actor) and modifiers (abstract, ref, in/out/inout)
         tags: list[str] = []
         modifiers: list[str] = []
         direction: str | None = None
@@ -568,15 +582,16 @@ class _Parser:
         if kw in _DEF_KINDS:
             return self._parse_element(start_tok, kw, modifiers, tags, direction)
 
-        # Fallback: simple assignment inside metadata/attribute body (e.g. `value = "uuid-123";`)
+        # Simple assignment inside metadata/attribute body (e.g. `value = "uuid-123";`)
         if self.peek(1).kind == "OP" and self.peek(1).value == "=":
-            attr_name = self.next().value
+            attr_tok = self.next()
             self.next()  # '='
             val, unit = self.parse_value_and_unit()
             end_tok = self.next() if (self.peek().kind == "OP" and self.peek().value == ";") else self.peek()
             return SysMLNode(
                 kind="assignment",
-                name=attr_name,
+                name=attr_tok.value,
+                name_span=self._tok_span(attr_tok),
                 span=self._make_span(start_tok, end_tok),
                 value=val,
                 unit=unit,
@@ -588,13 +603,15 @@ class _Parser:
 
     def _parse_package(self, start_tok: Token, modifiers: list[str], tags: list[str]) -> SysMLNode:
         self.next()  # 'package'
-        short = self.parse_short_name()
-        name = self.parse_qualified_name()
+        short, short_span = self.parse_short_name()
+        name, name_span = self.parse_qualified_name_with_span()
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
         return SysMLNode(
             kind="package",
             name=name,
+            name_span=name_span,
             short_name=short,
+            short_name_span=short_span,
             modifiers=modifiers,
             tags=tags,
             span=self._make_span(start_tok, end_tok, bstart, bend),
@@ -604,136 +621,183 @@ class _Parser:
 
     def _parse_import(self, start_tok: Token, modifiers: list[str]) -> SysMLNode:
         self.next()  # 'import'
-        target = self.parse_qualified_name()
+        target, target_span = self.parse_qualified_name_with_span()
         end_tok = self.next() if self.peek().kind == "OP" and self.peek().value == ";" else self.peek()
+        ref_spans: dict[str, list[Span]] = {}
+        if target_span is not None:
+            ref_spans["import"] = [target_span]
         return SysMLNode(
             kind="import",
             name=target,
+            name_span=target_span,
             modifiers=modifiers,
             span=self._make_span(start_tok, end_tok),
+            ref_spans=ref_spans,
         )
 
     def _parse_allocate(self, start_tok: Token) -> SysMLNode:
         self.next()  # 'allocate'
-        src = self.parse_qualified_name()
+        src, src_span = self.parse_qualified_name_with_span()
         if not self.match_kw("to"):
             self.error(self.peek(), "Expected 'to' in allocate statement")
-        dst = self.parse_qualified_name()
+        dst, dst_span = self.parse_qualified_name_with_span()
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
+        ref_spans: dict[str, list[Span]] = {}
+        if src_span is not None:
+            ref_spans["source"] = [src_span]
+        if dst_span is not None:
+            ref_spans["target"] = [dst_span]
         return SysMLNode(
             kind="allocate",
             name=f"{src} -> {dst}",
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
             props={"source": src, "target": dst},
+            ref_spans=ref_spans,
             children=children,
         )
 
     def _parse_flow(self, start_tok: Token, tags: list[str]) -> SysMLNode:
         self.next()  # 'flow'
         name = ""
+        name_span: Span | None = None
         item_type: str | None = None
+        ref_spans: dict[str, list[Span]] = {}
         if self.peek().kind in ("IDENT", "QUOTED_IDENT") and self.peek().value not in ("of", "from"):
-            name = self.next().value
+            ntok = self.next()
+            name = ntok.value
+            name_span = self._tok_span(ntok)
         if self.match_kw("of"):
-            item_type = self.parse_qualified_name()
+            item_type, item_span = self.parse_qualified_name_with_span()
+            if item_span is not None:
+                ref_spans["item_type"] = [item_span]
         if not self.match_kw("from"):
             self.error(self.peek(), "Expected 'from' in flow statement")
-        src = self.parse_qualified_name()
+        src, src_span = self.parse_qualified_name_with_span()
+        if src_span is not None:
+            ref_spans["source"] = [src_span]
         if not self.match_kw("to"):
             self.error(self.peek(), "Expected 'to' in flow statement")
-        dst = self.parse_qualified_name()
+        dst, dst_span = self.parse_qualified_name_with_span()
+        if dst_span is not None:
+            ref_spans["target"] = [dst_span]
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
         return SysMLNode(
             kind="flow",
             name=name or (item_type or f"{src}->{dst}"),
+            name_span=name_span,
             tags=tags,
             typed_by=[item_type] if item_type else [],
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
             props={"source": src, "target": dst, "item_type": item_type},
+            ref_spans=ref_spans,
             children=children,
         )
 
     def _parse_perform(self, start_tok: Token, tags: list[str]) -> SysMLNode:
         self.next()  # 'perform'
         is_action_decl = self.match_kw("action")
-        short = self.parse_short_name()
-        target = self.parse_qualified_name()
-        typed_by: list[str] = []
-        specializes: list[str] = []
-        if self.match_op(":"):
-            typed_by.append(self.parse_qualified_name())
-        if self.match_op(":>"):
-            specializes.append(self.parse_qualified_name())
+        short, short_span = self.parse_short_name()
+        target, target_span = self.parse_qualified_name_with_span()
+        typed_by, specializes, redefines, conjugated, type_spans = self._parse_type_clauses()
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
+        ref_spans = dict(type_spans)
+        if not is_action_decl and target_span is not None:
+            ref_spans["target"] = [target_span]
         return SysMLNode(
             kind="perform",
             name=target,
+            name_span=target_span,
             short_name=short,
+            short_name_span=short_span,
             tags=tags,
             typed_by=typed_by,
             specializes=specializes,
+            redefines=redefines,
+            conjugated=conjugated,
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
             props={"inline_action": is_action_decl},
+            ref_spans=ref_spans,
             children=children,
         )
 
     def _parse_req_link(self, start_tok: Token, kind: str) -> SysMLNode:
         self.next()  # 'satisfy' | 'verify'
         self.match_kw("requirement")
-        short = self.parse_short_name()
+        short, short_span = self.parse_short_name()
         req_ref = ""
+        req_span: Span | None = short_span
         if self.peek().kind in ("IDENT", "QUOTED_IDENT") and self.peek().value != "by":
-            req_ref = self.parse_qualified_name()
+            req_ref, req_span = self.parse_qualified_name_with_span()
         req_ref = req_ref or (short or "")
         target = ""
+        tgt_span: Span | None = None
         if self.match_kw("by"):
-            target = self.parse_qualified_name()
+            target, tgt_span = self.parse_qualified_name_with_span()
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
+        ref_spans: dict[str, list[Span]] = {}
+        if req_span is not None:
+            ref_spans["requirement"] = [req_span]
+        if tgt_span is not None:
+            ref_spans["target"] = [tgt_span]
         return SysMLNode(
             kind=kind,
             name=f"{req_ref} by {target}".strip(),
             short_name=short,
+            short_name_span=short_span,
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
             props={"requirement": req_ref, "target": target},
+            ref_spans=ref_spans,
             children=children,
         )
 
     def _parse_transition(self, start_tok: Token) -> SysMLNode:
         self.next()  # 'transition'
         name = ""
+        name_span: Span | None = None
+        ref_spans: dict[str, list[Span]] = {}
         if self.peek().kind in ("IDENT", "QUOTED_IDENT") and self.peek().value != "first":
-            name = self.next().value
+            ntok = self.next()
+            name = ntok.value
+            name_span = self._tok_span(ntok)
         source = ""
         trigger: str | None = None
         guard: str | None = None
         effect: str | None = None
         target = ""
         if self.match_kw("first"):
-            source = self.parse_qualified_name()
+            source, src_span = self.parse_qualified_name_with_span()
+            if src_span is not None:
+                ref_spans["source"] = [src_span]
         if self.match_kw("accept"):
             trigger = self.parse_qualified_name()
         if self.match_kw("if"):
             buf: list[str] = []
-            while self.peek().kind != "EOF" and not (
-                self.peek().kind == "IDENT" and self.peek().value in ("do", "then")
-            ) and not (self.peek().kind == "OP" and self.peek().value in (";", "{")):
+            while (
+                self.peek().kind != "EOF"
+                and not (self.peek().kind == "IDENT" and self.peek().value in ("do", "then"))
+                and not (self.peek().kind == "OP" and self.peek().value in (";", "{"))
+            ):
                 buf.append(self.next().value)
             guard = " ".join(buf).strip()
         if self.match_kw("do"):
             effect = self.parse_qualified_name()
         if self.match_kw("then"):
-            target = self.parse_qualified_name()
+            target, dst_span = self.parse_qualified_name_with_span()
+            if dst_span is not None:
+                ref_spans["target"] = [dst_span]
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
         return SysMLNode(
             kind="transition",
             name=name or (trigger or f"{source}->{target}"),
+            name_span=name_span,
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
             props={"source": source, "target": target, "trigger": trigger, "guard": guard, "effect": effect},
+            ref_spans=ref_spans,
             children=children,
         )
 
@@ -741,16 +805,21 @@ class _Parser:
         self.next()  # 'use'
         self.next()  # 'case'
         is_def = self.match_kw("def")
-        short = self.parse_short_name()
+        short, short_span = self.parse_short_name()
         name = ""
+        name_span: Span | None = short_span
         if self.peek().kind in ("IDENT", "QUOTED_IDENT"):
-            name = self.next().value
-        typed_by, specializes, redefines, conjugated = self._parse_type_clauses()
+            ntok = self.next()
+            name = ntok.value
+            name_span = self._tok_span(ntok)
+        typed_by, specializes, redefines, conjugated, ref_spans = self._parse_type_clauses()
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
         return SysMLNode(
             kind="use_case",
             name=name or (short or ""),
+            name_span=name_span,
             short_name=short,
+            short_name_span=short_span,
             is_definition=is_def,
             modifiers=modifiers,
             tags=tags,
@@ -760,6 +829,7 @@ class _Parser:
             conjugated=conjugated,
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
+            ref_spans=ref_spans,
             children=children,
         )
 
@@ -767,14 +837,19 @@ class _Parser:
         self.next()  # 'include'
         self.next()  # 'use'
         self.match_kw("case")
-        target = self.parse_qualified_name()
+        target, target_span = self.parse_qualified_name_with_span()
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
+        ref_spans: dict[str, list[Span]] = {}
+        if target_span is not None:
+            ref_spans["target"] = [target_span]
         return SysMLNode(
             kind="include_use_case",
             name=target,
+            name_span=target_span,
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
             props={"target": target},
+            ref_spans=ref_spans,
             children=children,
         )
 
@@ -783,14 +858,16 @@ class _Parser:
         if self.match_kw("action"):
             pass
         name = ""
+        name_span: Span | None = None
         if self.peek().kind in ("IDENT", "QUOTED_IDENT") and not (
             self.peek().kind == "OP" and self.peek().value in (";", "{")
         ):
-            name = self.parse_qualified_name()
+            name, name_span = self.parse_qualified_name_with_span()
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
         return SysMLNode(
             kind=f"state_{kind}",
             name=name,
+            name_span=name_span,
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
             children=children,
@@ -805,14 +882,21 @@ class _Parser:
         direction: str | None,
     ) -> SysMLNode:
         self.next()  # actor | subject
-        short = self.parse_short_name()
-        name = self.next().value if self.peek().kind in ("IDENT", "QUOTED_IDENT") else ""
-        typed_by, specializes, redefines, conjugated = self._parse_type_clauses()
+        short, short_span = self.parse_short_name()
+        name = ""
+        name_span: Span | None = short_span
+        if self.peek().kind in ("IDENT", "QUOTED_IDENT"):
+            ntok = self.next()
+            name = ntok.value
+            name_span = self._tok_span(ntok)
+        typed_by, specializes, redefines, conjugated, ref_spans = self._parse_type_clauses()
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
         return SysMLNode(
             kind=kind,
             name=name,
+            name_span=name_span,
             short_name=short,
+            short_name_span=short_span,
             modifiers=modifiers,
             tags=tags,
             direction=direction,
@@ -822,13 +906,15 @@ class _Parser:
             conjugated=conjugated,
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
+            ref_spans=ref_spans,
             children=children,
         )
 
-    def _parse_type_clauses(self) -> tuple[list[str], list[str], list[str], bool]:
+    def _parse_type_clauses(self) -> tuple[list[str], list[str], list[str], bool, dict[str, list[Span]]]:
         typed_by: list[str] = []
         specializes: list[str] = []
         redefines: list[str] = []
+        ref_spans: dict[str, list[Span]] = {}
         conjugated = False
         while True:
             tok = self.peek()
@@ -836,34 +922,44 @@ class _Parser:
                 self.next()
                 if self.match_op("~"):
                     conjugated = True
-                q = self.parse_qualified_name()
+                q, sp = self.parse_qualified_name_with_span()
                 if q:
                     typed_by.append(q)
+                    if sp is not None:
+                        ref_spans.setdefault("typed_by", []).append(sp)
                 while self.match_op(","):
                     if self.match_op("~"):
                         conjugated = True
-                    q2 = self.parse_qualified_name()
+                    q2, sp2 = self.parse_qualified_name_with_span()
                     if q2:
                         typed_by.append(q2)
+                        if sp2 is not None:
+                            ref_spans.setdefault("typed_by", []).append(sp2)
                 continue
             if tok.kind == "OP" and tok.value == ":>":
                 self.next()
-                q = self.parse_qualified_name()
+                q, sp = self.parse_qualified_name_with_span()
                 if q:
                     specializes.append(q)
+                    if sp is not None:
+                        ref_spans.setdefault("specializes", []).append(sp)
                 while self.match_op(","):
-                    q2 = self.parse_qualified_name()
+                    q2, sp2 = self.parse_qualified_name_with_span()
                     if q2:
                         specializes.append(q2)
+                        if sp2 is not None:
+                            ref_spans.setdefault("specializes", []).append(sp2)
                 continue
             if tok.kind == "OP" and tok.value == ":>>":
                 self.next()
-                q = self.parse_qualified_name()
+                q, sp = self.parse_qualified_name_with_span()
                 if q:
                     redefines.append(q)
+                    if sp is not None:
+                        ref_spans.setdefault("redefines", []).append(sp)
                 continue
             break
-        return typed_by, specializes, redefines, conjugated
+        return typed_by, specializes, redefines, conjugated, ref_spans
 
     def _parse_element(
         self,
@@ -875,24 +971,30 @@ class _Parser:
     ) -> SysMLNode:
         self.next()  # keyword
         is_def = self.match_kw("def")
-        short = self.parse_short_name()
+        short, short_span = self.parse_short_name()
 
         name = ""
+        name_span: Span | None = short_span
         if self.peek().kind in ("IDENT", "QUOTED_IDENT") and self.peek().value != "connect":
-            name = self.next().value
+            ntok = self.next()
+            name = ntok.value
+            name_span = self._tok_span(ntok)
 
-        typed_by, specializes, redefines, conjugated = self._parse_type_clauses()
+        typed_by, specializes, redefines, conjugated, ref_spans = self._parse_type_clauses()
 
         mult: str | None = None
         if self.peek().kind == "OP" and self.peek().value == "[":
             mult = self.parse_multiplicity()
 
         props: dict[str, Any] = {}
-        # Optional `connect a to b` on interface / connection / allocation
         if self.match_kw("connect"):
-            src = self.parse_qualified_name()
+            src, src_span = self.parse_qualified_name_with_span()
+            if src_span is not None:
+                ref_spans["source"] = [src_span]
             if self.match_kw("to"):
-                dst = self.parse_qualified_name()
+                dst, dst_span = self.parse_qualified_name_with_span()
+                if dst_span is not None:
+                    ref_spans["target"] = [dst_span]
                 props["source"] = src
                 props["target"] = dst
 
@@ -905,7 +1007,9 @@ class _Parser:
         return SysMLNode(
             kind=kind,
             name=name or (short or ""),
+            name_span=name_span,
             short_name=short,
+            short_name_span=short_span,
             is_definition=is_def,
             direction=direction,
             modifiers=modifiers,
@@ -920,6 +1024,7 @@ class _Parser:
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
             props=props,
+            ref_spans=ref_spans,
             children=children,
         )
 

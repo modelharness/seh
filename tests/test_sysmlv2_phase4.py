@@ -66,36 +66,40 @@ class _MockSysONState:
 
     def transport(
         self, method: str, path: str, body: bytes | None, headers: dict[str, str]
-    ) -> tuple[int, str, bytes]:
+    ) -> tuple[int, dict[str, str], bytes]:
         self.last_auth_header = headers.get("Authorization")
         if method == "GET":
+            if path == "/capabilities":
+                return 200, {"Content-Type": "application/json"}, json.dumps(
+                    {"supports_commit_creation": True, "server": "mock-omg-v2"}
+                ).encode("utf-8")
             if path == "/projects":
-                return 200, "application/json", json.dumps(
+                return 200, {"Content-Type": "application/json"}, json.dumps(
                     [
                         {"@id": "proj-ha", "name": "Hearing Aid SysON"},
                         {"@id": "proj-elements-only", "name": "OMG Elements Demo"},
                     ]
                 ).encode("utf-8")
             if path == "/projects/proj-ha":
-                return 200, "application/json", json.dumps({"@id": "proj-ha", "name": "Hearing Aid SysON"}).encode("utf-8")
+                return 200, {"Content-Type": "application/json"}, json.dumps({"@id": "proj-ha", "name": "Hearing Aid SysON"}).encode("utf-8")
             if path == "/projects/proj-elements-only":
-                return 200, "application/json", json.dumps({"@id": "proj-elements-only", "name": "OMG Elements Demo"}).encode("utf-8")
+                return 200, {"Content-Type": "application/json"}, json.dumps({"@id": "proj-elements-only", "name": "OMG Elements Demo"}).encode("utf-8")
             if path == "/projects/proj-ha/commits":
-                return 200, "application/json", json.dumps([{"@id": "commit-001"}, {"@id": "commit-002"}]).encode("utf-8")
+                return 200, {"Content-Type": "application/json"}, json.dumps([{"@id": "commit-001"}, {"@id": "commit-002"}]).encode("utf-8")
             if path == "/projects/proj-elements-only/commits":
-                return 200, "application/json", json.dumps([{"@id": "commit-e1"}]).encode("utf-8")
-            if path == "/projects/proj-ha/commits/commit-002/textual":
-                return 200, "text/plain; charset=utf-8", self.textual_by_project["proj-ha"].encode("utf-8")
+                return 200, {"Content-Type": "application/json"}, json.dumps([{"@id": "commit-e1"}]).encode("utf-8")
+            if path in ("/projects/proj-ha/commits/commit-002/textual", "/projects/proj-ha/commits/commit-pushed-1/textual"):
+                return 200, {"Content-Type": "text/plain; charset=utf-8"}, self.textual_by_project["proj-ha"].encode("utf-8")
             if path == "/projects/proj-elements-only/commits/commit-e1/elements":
-                return 200, "application/json", json.dumps(self.elements_by_project["proj-elements-only"]).encode("utf-8")
-            return 404, "application/json", json.dumps({"error": f"Not found: {path}"}).encode("utf-8")
+                return 200, {"Content-Type": "application/json"}, json.dumps(self.elements_by_project["proj-elements-only"]).encode("utf-8")
+            return 404, {"Content-Type": "application/json"}, json.dumps({"error": f"Not found: {path}"}).encode("utf-8")
         if method == "POST" and path.endswith("/commits"):
             payload = json.loads((body or b"{}").decode("utf-8"))
             self.pushed_commits.append(payload)
-            return 201, "application/json", json.dumps(
+            return 201, {"Content-Type": "application/json"}, json.dumps(
                 {"@id": f"commit-pushed-{len(self.pushed_commits)}", "status": "created"}
             ).encode("utf-8")
-        return 405, "application/json", b'{"error":"Method not allowed"}'
+        return 405, {"Content-Type": "application/json"}, b'{"error":"Method not allowed"}'
 
 
 def _init_local_sysml_repo(root: Path) -> None:
@@ -152,9 +156,18 @@ def test_syson_rest_pull_diff_push_and_cli(
     assert diff_rep["diff"]["summary"]["added_elements"] == 1
     assert diff_rep["diff"]["added_elements"][0]["name"] == "noiseCanceller"
 
-    # 5. Push validated workcopy back to SysON
-    push_receipt = push_workcopy(tmp_path, client, "proj-ha", "syson-pulled", message="Reviewed update")
+    # 5. Push validated workcopy back to SysON (capability-gated, base-checked, read-back verified)
+    push_receipt = push_workcopy(
+        tmp_path,
+        client,
+        "proj-ha",
+        "syson-pulled",
+        message="Reviewed update",
+        expected_base_commit_id="commit-002",
+        confirm_remote_write=True,
+    )
     assert push_receipt["remote_commit_id"] == "commit-pushed-1"
+    assert push_receipt["readback_verified"] is True
     assert len(state.pushed_commits) == 1
     assert "model.sysml" in state.pushed_commits[0]["textualFiles"]
     assert (tmp_path / "work/syson-pulled/syson-push.json").is_file()
@@ -184,7 +197,14 @@ def test_syson_rest_pull_diff_push_and_cli(
     st["hashes"] = inspection.hashes(tmp_path / "work/syson-pulled/project")
     st_path.write_text(json.dumps(st), encoding="utf-8")
     with pytest.raises(InspectionError, match="Refusing to push workcopy"):
-        push_workcopy(tmp_path, client, "proj-ha", "syson-pulled")
+        push_workcopy(
+            tmp_path,
+            client,
+            "proj-ha",
+            "syson-pulled",
+            expected_base_commit_id="commit-002",
+            confirm_remote_write=True,
+        )
 
 
 def test_sysmlv2_lsp_stdio_diagnostics_symbols_hover_and_cross_file_definition(tmp_path: Path) -> None:

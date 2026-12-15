@@ -40,7 +40,7 @@ main{padding-top:24px;min-height:60vh}section,.box,dialog{background:white;borde
 section{box-shadow:0 2px 5px #182c4104}
 .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
 .grid>*{min-width:0}.layer{border-top:4px solid var(--c);padding:15px;border-radius:9px;background:#f7f9fc}
-.OA{--c:#936219}.SA{--c:#00767b}.LA{--c:#4059ac}.PA{--c:#8547a2}
+.OA{--c:#936219}.SA{--c:#00767b}.LA{--c:#4059ac}.PA{--c:#8547a2}.SYSML{--c:#235789}.FED{--c:#0f766e}
 .layer b,.key{color:var(--c)}.key{font-weight:700}.layer h3{margin-bottom:10px}
 .metric{width:100%;border:0;background:none;padding:5px 0;font-size:13px;color:var(--muted)}
 .metric strong{font-size:17px;color:#1a3548}
@@ -207,7 +207,10 @@ button[aria-pressed=true]{color:white;background:#00635e;border-color:#00635e}
 "use strict";
 const $=s=>document.querySelector(s);
 const data=JSON.parse($("#data").textContent), evidence=data.records, nodes=data.elements, edges=data.relations;
-const layers={OA:"Operational analysis",SA:"System analysis",LA:"Logical architecture",PA:"Physical architecture"};
+const isSysML=data.backend==="sysmlv2";
+const effLayer=x=>x?.layer||(isSysML?"SYSML":"");
+const layers=isSysML?{SYSML:"SysML v2 model"}:{OA:"Operational analysis",SA:"System analysis",LA:"Logical architecture",PA:"Physical architecture"};
+if(!isSysML&&Object.values(nodes).some(n=>!n.layer||n.layer==="SYSML"))layers.SYSML="SysML v2 subsystem";
 const pages=["Overview","Traceability","Graph","Diff","Quality","Structure","Realizations","Interfaces","Deployment","Capabilities","Scenarios","State machines","Verification","Review"];
 if(data.codesign)pages.splice(pages.indexOf("Quality")+1,0,"Co-design");
 const records=new Map(Object.values(evidence).filter(Array.isArray).flat().map(r=>[r.id,r]));
@@ -355,21 +358,22 @@ function trace(t){
 }
 function overview(){
     const counts=Object.keys(layers).map(l=>{
-        const list=all.filter(n=>n.layer===l);
+        const list=all.filter(n=>effLayer(n)===l);
         return [list.filter(n=>n.category==="function").length,list.filter(n=>n.category==="component").length,
-            edges.filter(r=>r.layer===l && r.type.endsWith("Exchange")).length];
+            edges.filter(r=>effLayer(r)===l && r.type.endsWith("Exchange")).length];
     });
     const cards=Object.entries(layers).map(([l,title],i)=>`<div class="layer ${l}"><b>${l}</b><h3>${title}</h3>
-        ${[l==="OA"?"Activities":"Functions",l==="OA"?"Entities":"Components","Exchanges"].map((label,j)=>`
+        ${[l==="OA"?"Activities":l==="SYSML"?"Actions":"Functions",l==="OA"?"Entities":l==="SYSML"?"Parts & ports":"Components",l==="SYSML"?"Flows & interfaces":"Exchanges"].map((label,j)=>`
         <button class="metric" data-layer="${l}" data-kind="${["function","component",""][j]}" data-page="${j===2?"Interfaces":"Structure"}">
         <span class="row spread">${label}<strong>${counts[i][j]}</strong></span><span class="bar"><i style="width:${100*counts[i][j]/Math.max(1,...counts.map(c=>c[j]))}%"></i></span></button>`).join("")}</div>`).join("");
-    return `<section><div class="row spread"><h2>Architecture overview</h2><button class="mini" data-page="Review">${problems.length} structural gap${problems.length===1?"":"s"} →</button></div>
-        <p class="sub">Select a count to explore that layer. Bars compare the same category across layers.</p>
+    const coverageLine=data.coverage_note?`<p class="sub">${esc(data.coverage_note)}</p>`:`<p class="sub">${evidence.needs.length} need${evidence.needs.length===1?"":"s"} · ${data.traces.filter(t=>t.all_layers).length} of ${data.traces.length} active requirement${data.traces.length===1?"":"s"} with all four layers. Arrows point from realizing to realized functions.</p>`;
+    return `<section><div class="row spread"><h2>Architecture overview</h2><button class="mini" data-page="Review">${problems.length} structural finding${problems.length===1?"":"s"} →</button></div>
+        <p class="sub">Select a count to explore that ${isSysML?"category":"layer"}. Bars compare the same category across ${isSysML?"the model":"layers"}.</p>
         <div class="grid">${cards}</div>
         <div class="summarylinks"><button data-page="Graph">Interactive trace graph →</button>${data.quality?`<button data-page="Quality">Health ${data.quality.score}/100 · Grade ${esc(data.quality.grade)} →</button>`:""}${data.codesign?`<button data-page="Co-design">Co-design · ${data.codesign.counts.error} err · ${data.codesign.summary.worst_slack_ms!=null?bfmt(data.codesign.summary.worst_slack_ms)+" ms slack":"margins"} →</button>`:""}<button data-page="Diff">${data.diff?"Semantic diff · "+(data.diff.summary.added_elements+data.diff.summary.removed_elements+data.diff.summary.modified_elements)+" Δ":"Compare snapshots →"}</button>${data.budgets?'<button data-page="Budgets">Engineering budgets →</button>':""}${data.variants?'<button data-page="Variants">Compare products →</button>':""}${Object.entries(catalog).map(([label,items])=>`<button data-page="${label}">${label} · ${Object.keys(items).length} ↗</button>`).join("")}
         <button data-page="Verification">Test criteria · ${data.verification.criteria.length} ↗</button></div></section>
         <section><div class="row spread"><h2>Stakeholder traceability</h2><button class="text" data-page="Traceability">View all traces →</button></div>
-        <p class="sub">${evidence.needs.length} need${evidence.needs.length===1?"":"s"} · ${data.traces.filter(t=>t.all_layers).length} of ${data.traces.length} active requirement${data.traces.length===1?"":"s"} with all four layers. Arrows point from realizing to realized functions.</p>
+        ${coverageLine}
         ${data.traces.length?trace(data.traces[0]):empty("No active requirements. Capture a need or review existing evidence.")}</section>`;
 }
 function linkDetails(l){
@@ -384,7 +388,7 @@ function inspect(id){
     const n=nodes[id],traces=data.traces.filter(t=>t.paths.some(p=>Object.values(p.steps).some(i=>i===id||owners(i).some(a=>a.source===id))));
     const related=edges.filter(r=>r.source===id||r.target===id);
     const children=all.filter(v=>v.parent===id);
-    dialog.innerHTML=`<div class="row spread"><span class="key ${n.layer}">${n.layer} · ${esc(n.type)}${n.is_actor?" · Actor":""}</span><button class="mini" data-close>Close ×</button></div>
+    dialog.innerHTML=`<div class="row spread"><span class="key ${effLayer(n)}">${esc(effLayer(n))} · ${esc(n.type)}${n.is_actor?" · Actor":""}</span><button class="mini" data-close>Close ×</button></div>
       <h2>${esc(name(id))}</h2><code>${esc(id)}</code>${n.nature!=="UNSET"?tag(n.nature):""}
       ${nodes[n.parent]?`<p>Parent · ${button(n.parent)}</p>`:""}
       ${proposeButton(id)}
@@ -427,15 +431,15 @@ function results(){
                 return `<div class="step ${l} ${!id||!next?"broken":""}"><small>${l} ${id?esc(nodes[id].type):""}</small>${id?button(id):"—"}</div>`;
             }).join("")}</div>${p.realization_ids.length?`<details><summary>Native links · ${p.realization_ids.length}</summary>${p.realization_ids.map(id=>relation(edges.find(e=>e.id===id))).join("")}</details>`:""}</div>`).join("");
     }else if(page==="Structure"){
-        items=all.filter(n=>(!layer||n.layer===layer)&&(!kind||kind===n.category||(kind==="actor"&&n.is_actor))&&match(n.name,n.id,n.type,n.nature,...owners(n.id).map(a=>name(a.source))));
-        $("#results").innerHTML=`<p class="sub">${items.length} elements · Select an element to inspect its parent, children and native relationships.</p><div class="list">${items.map(n=>`<button class="${n.layer}" data-id="${esc(n.id)}"><small>${n.layer} · ${esc(n.type)}${n.is_actor?" · Actor":""}</small>
+        items=all.filter(n=>(!layer||effLayer(n)===layer)&&(!kind||kind===n.category||(kind==="actor"&&n.is_actor))&&match(n.name,n.id,n.type,n.nature,...owners(n.id).map(a=>name(a.source))));
+        $("#results").innerHTML=`<p class="sub">${items.length} elements · Select an element to inspect its parent, children and native relationships.</p><div class="list">${items.map(n=>`<button class="${effLayer(n)}" data-id="${esc(n.id)}"><small>${esc(effLayer(n))} · ${esc(n.type)}${n.is_actor?" · Actor":""}</small>
             ${esc(name(n.id))}<code>${esc(n.id)}</code><p>${owners(n.id).map(a=>esc(name(a.source))).join(", ")|| (n.nature!=="UNSET"?esc(n.nature):"")}</p></button>`).join("")}</div>`;
     }else{
         const deploy=page==="Deployment";
-        items=edges.filter(e=>(deploy?e.type==="PartDeploymentLink":e.type.endsWith("Exchange")||e.type==="PhysicalLink")&&(!kind||kind===e.type)&&(!layer||e.layer===layer)
+        items=edges.filter(e=>(deploy?e.type==="PartDeploymentLink":e.type.endsWith("Exchange")||e.type==="PhysicalLink")&&(!kind||kind===e.type)&&(!layer||effLayer(e)===layer)
             &&match(e.id,e.name,e.source,e.target,e.source_endpoint,e.target_endpoint,name(e.source),name(e.target)));
         $("#results").innerHTML=`<p class="sub">${items.length} ${deploy?"native part deployments · Deployed component → host":"interfaces · Exchanges and physical links"}</p>`+items.map(e=>`
-            <div class="flow line ${e.layer}">${button(e.source)}<div><small class="key">${e.layer} · ${esc(e.type)}</small><div class="arrow">${esc(e.name)|| (deploy?"Deployed on":"Unnamed interface")} ${e.type==="PhysicalLink"?"↔":"→"}</div>
+            <div class="flow line ${effLayer(e)}">${button(e.source)}<div><small class="key">${esc(effLayer(e))} · ${esc(e.type)}</small><div class="arrow">${esc(e.name)|| (deploy?"Deployed on":"Unnamed interface")} ${e.type==="PhysicalLink"?"↔":"→"}</div>
             <details><summary>Relationship IDs</summary><code>${esc(e.id)}</code><code>${esc(e.source_endpoint)} ${e.type==="PhysicalLink"?"↔":"→"} ${esc(e.target_endpoint)}</code></details>${exchangeLinks(e)}</div>${button(e.target)}</div>`).join("");
     }
     if(!items.length)$("#results").innerHTML+=empty("No matching elements or relationships in this scope.");
@@ -492,7 +496,7 @@ function browse(){
         <input id="search" type="search" value="${esc(query)}" aria-label="Filter by name or UUID" placeholder="Filter by name or UUID"></div><div id="results"></div></section>`;
 }
 // Only a local review session can check proposals or preview them on isolated copies.
-const proposeButton=(id="",req="",gap="")=>data.workbench&&nodes[id]?.nature!=="NODE"?
+const proposeButton=(id="",req="",gap="")=>data.workbench&&data.workbench.supportsDrafting!==false&&nodes[id]?.nature!=="NODE"?
     `<button class="mini primary" data-propose="${esc(id)}" data-rid="${esc(req)}" data-gap="${esc(gap)}">Draft Proposal</button>`:"";
 function graphActions(sel){
     const target=sel.modelId||"",req=sel.kind==="req"?sel.label:graphMode==="trace"?graphReq:"";
@@ -1155,7 +1159,23 @@ function buildTraceGraph(){
     const filterTerm=graphSearch.trim().toLowerCase();
     const matchText=s=>!filterTerm||String(s||"").toLowerCase().includes(filterTerm);
 
-    if(graphMode==="trace"&&data.traces.length){
+    if(isSysML){
+        colOrder.push({key:"REQ",title:"Requirements"},{key:"FUNC",title:"Actions"},{key:"COMP",title:"Parts & Ports"},{key:"HOST",title:"Hardware Nodes"});
+        for(const n of all){
+            if(!matchText(n.name+" "+n.id+" "+n.type))continue;
+            const col=n.category==="requirement"?"REQ":n.category==="function"?"FUNC":n.nature==="NODE"?"HOST":"COMP";
+            const k=col==="REQ"?"req":col==="HOST"?"host":"LA";
+            addNode(n.id,col,k,n.name,n.type,n.id);
+        }
+        for(const n of all){
+            if(n.parent&&gNodes.has(n.parent)&&gNodes.has(n.id))addEdge(n.parent,n.id,"realization");
+        }
+        for(const e of edges){
+            if(!gNodes.has(e.source)||!gNodes.has(e.target))continue;
+            const et=e.type==="PartDeploymentLink"?"deployment":e.type===allocation?"allocation":e.type==="SysMLSatisfy"?"trace":"exchange";
+            addEdge(e.source,e.target,et);
+        }
+    }else if(graphMode==="trace"&&data.traces.length){
         colOrder.push({key:"REQ",title:"Requirements"},{key:"OA",title:"OA · Operational"},{key:"SA",title:"SA · System"},{key:"LA",title:"LA · Logical"},{key:"PA",title:"PA · Physical"});
         let hasHost=false,hasVer=false;
         const activeTraces=data.traces.filter(t=>(!graphReq||t.requirement_id===graphReq)&&matchText(t.requirement_id+" "+(records.get(t.requirement_id)?.statement||"")));

@@ -165,6 +165,10 @@ def operation_requirements(proposal):
 
 
 def validate_proposal(proposal, records, context):
+    if context.get("backend") == "sysmlv2":
+        from .backends.sysmlv2.writer import validate_sysmlv2_proposal
+
+        return validate_sysmlv2_proposal(proposal, records, context, standalone=False)
     result = validate_records(records, context)
     errors = result["errors"] + schema_errors(proposal, "proposal")
     if errors:

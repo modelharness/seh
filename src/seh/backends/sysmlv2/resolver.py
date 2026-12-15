@@ -1,12 +1,14 @@
-"""Semantic symbol resolution and canonical IR projection for SysML v2 models.
+"""Semantic symbol resolution, exact reference tracking, and canonical IR projection for SysML v2.
 
-Transforms span-tracked CSTs from ``parser.py`` into a resolved semantic graph:
-- Lexically scoped symbol table with ``import Pkg::*`` and dotted port lookup.
-- Explicit ``@seh::id`` metadata override or stable qualified-name identity.
-- Attribute/unit extraction (``compute_mmac_s``, ``ram_kib``, ``wcet_ms``, etc.).
-- Projection into SEH's canonical ``ArchitectureGraph`` IR (components,
-  ``#hardware`` nodes, functions/actions, ports, flows, connections,
-  allocations, deployments, requirements, states, and use cases).
+Key guarantees:
+- Unified multi-file resolution: all ``.sysml`` files in a verified project
+  directory are parsed and resolved together in deterministic sorted order.
+- Collision protection: both duplicate qualified names and duplicate explicit
+  ``@seh::id`` values are rejected before insertion, emitting ``SYS-008`` with
+  both source spans rather than silently overwriting a symbol.
+- Token-exact reference tracking: every resolved type, specialization,
+  allocation, perform, flow, interface, satisfy, verify, transition, and
+  use-case reference records exact source offsets for refactoring and LSP.
 """
 from __future__ import annotations
 
@@ -30,10 +32,24 @@ class SymbolEntry:
     node: SysMLNode
     parent_id: str | None
     scope: str
+    has_explicit_id: bool = False
     attributes: dict[str, Any] = field(default_factory=dict)
     units: dict[str, str] = field(default_factory=dict)
     resolved_types: list[str] = field(default_factory=list)
     resolved_specializes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class RefOccurrence:
+    """Exact token span of a resolved reference segment inside a ``.sysml`` source file."""
+
+    target_id: str
+    file: str
+    start: int
+    end: int
+    raw_text: str
+    ref_kind: str  # typed_by | specializes | redefines | allocate | perform | flow | satisfy | verify | transition | include_use_case
+    is_short_name: bool = False
 
 
 @dataclass
@@ -47,9 +63,10 @@ class SemanticDiagnostic:
     col: int
     element_id: str
     message: str
+    related_span: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "code": self.code,
             "severity": self.severity,
             "file": self.file,
@@ -58,6 +75,9 @@ class SemanticDiagnostic:
             "element_id": self.element_id,
             "message": self.message,
         }
+        if self.related_span is not None:
+            payload["related_span"] = self.related_span
+        return payload
 
 
 @dataclass
@@ -72,7 +92,9 @@ class ResolvedModel:
     imports_by_scope: dict[str, list[str]]
     syntax_diagnostics: list[SyntaxDiagnostic]
     semantic_diagnostics: list[SemanticDiagnostic]
-    links: list[dict[str, Any]]  # resolved allocate/flow/connect/perform/satisfy/verify/transition
+    links: list[dict[str, Any]]
+    references: list[RefOccurrence] = field(default_factory=list)
+    source_texts: dict[str, str] = field(default_factory=dict)
 
 
 _NAMED_KINDS = frozenset(
@@ -102,8 +124,18 @@ _NAMED_KINDS = frozenset(
 )
 _LINK_KINDS = frozenset({"allocate", "flow", "perform", "satisfy", "verify", "transition", "include_use_case"})
 _BUILTIN_TYPES = frozenset(
-    {"Real", "Integer", "Boolean", "String", "ScalarValues::Real", "ScalarValues::Integer",
-     "ScalarValues::Boolean", "ScalarValues::String", "ISQ", "SI"}
+    {
+        "Real",
+        "Integer",
+        "Boolean",
+        "String",
+        "ScalarValues::Real",
+        "ScalarValues::Integer",
+        "ScalarValues::Boolean",
+        "ScalarValues::String",
+        "ISQ",
+        "SI",
+    }
 )
 
 
@@ -112,8 +144,13 @@ def _explicit_seh_id(node: SysMLNode) -> str | None:
     for child in node.children:
         if child.kind == "metadata_annotation" and child.name in ("seh::id", "id"):
             for inner in child.children:
-                if inner.kind in ("assignment", "attribute") and inner.name in ("value", "id") and isinstance(inner.value, str):
-                    return inner.value
+                if (
+                    inner.kind in ("assignment", "attribute")
+                    and inner.name in ("value", "id")
+                    and isinstance(inner.value, str)
+                    and inner.value.strip()
+                ):
+                    return inner.value.strip()
     return None
 
 
@@ -140,6 +177,137 @@ def _layer_tag(entry: SymbolEntry) -> str | None:
     return None
 
 
+def _split_ref_segments(text: str, span: Span) -> list[tuple[str, int, int, str]]:
+    """Split a source reference slice (e.g. ``A::'My Part'.port``) into ``(name, start, end, sep)``."""
+    raw = text[span.start : span.end]
+    segments: list[tuple[str, int, int, str]] = []
+    i = 0
+    n = len(raw)
+    sep = ""
+    while i < n:
+        if raw[i] in " \t\r\n":
+            i += 1
+            continue
+        if raw[i : i + 2] == "::":
+            sep = "::"
+            i += 2
+            continue
+        if raw[i] == ".":
+            sep = "."
+            i += 1
+            continue
+        seg_start = i
+        if raw[i] == "'":
+            i += 1
+            buf: list[str] = []
+            while i < n:
+                if raw[i] == "\\" and i + 1 < n:
+                    i += 1
+                    buf.append(raw[i])
+                    i += 1
+                    continue
+                if raw[i] == "'":
+                    i += 1
+                    break
+                buf.append(raw[i])
+                i += 1
+            segments.append(("".join(buf), span.start + seg_start, span.start + i, sep))
+            sep = ""
+            continue
+        while i < n and raw[i] not in ":. \t\r\n":
+            i += 1
+        segments.append((raw[seg_start:i], span.start + seg_start, span.start + i, sep))
+        sep = ""
+    return segments
+
+
+def resolve_ref_in_scope(
+    symbols: dict[str, SymbolEntry],
+    by_qname: dict[str, str],
+    by_short: dict[str, str],
+    imports_by_scope: dict[str, list[str]],
+    ref: str,
+    scope: str,
+) -> tuple[str | None, list[tuple[str, str]]]:
+    """Resolve ``ref`` inside lexical ``scope`` and return ``(target_id, [(seg_name, resolved_id), ...])``."""
+    ref = ref.strip()
+    if not ref:
+        return None, []
+    if ref in symbols:
+        return ref, [(ref, ref)]
+    if ref in by_qname:
+        uid = by_qname[ref]
+        # Map prefix segments too when qualified (e.g. AudioTypes::AudioFramePCM)
+        if "::" in ref:
+            segs: list[tuple[str, str]] = []
+            parts = ref.split("::")
+            for k in range(1, len(parts) + 1):
+                sub = "::".join(parts[:k])
+                if sub in by_qname:
+                    segs.append((parts[k - 1], by_qname[sub]))
+            return uid, segs
+        return uid, [(ref, uid)]
+    if ref in by_short:
+        return by_short[ref], []  # Short name matched (do not rewrite short name on identifier rename)
+
+    # Dotted feature chain: e.g. `dsp.pcm_in` or `AudioDSP::audioDsp.pcm_in`
+    if "." in ref:
+        head, *rest = ref.split(".")
+        cur_id, head_segs = resolve_ref_in_scope(symbols, by_qname, by_short, imports_by_scope, head, scope)
+        if cur_id is None:
+            return None, []
+        chain_segs = list(head_segs)
+        for seg in rest:
+            cur_sym = symbols[cur_id]
+            cand = f"{cur_sym.qualified_name}::{seg}"
+            if cand in by_qname:
+                cur_id = by_qname[cand]
+                chain_segs.append((seg, cur_id))
+                continue
+            found: str | None = None
+            for type_ref in (*cur_sym.node.typed_by, *cur_sym.node.specializes):
+                type_id, _ = resolve_ref_in_scope(
+                    symbols, by_qname, by_short, imports_by_scope, type_ref, cur_sym.scope
+                )
+                if type_id is not None:
+                    t_sym = symbols[type_id]
+                    t_cand = f"{t_sym.qualified_name}::{seg}"
+                    if t_cand in by_qname:
+                        found = by_qname[t_cand]
+                        break
+            if found is None:
+                return None, []
+            cur_id = found
+            chain_segs.append((seg, cur_id))
+        return cur_id, chain_segs
+
+    # Walk enclosing lexical scopes + their wildcard/direct imports
+    parts = scope.split("::") if scope else []
+    for depth in range(len(parts), -1, -1):
+        prefix = "::".join(parts[:depth])
+        cand = f"{prefix}::{ref}" if prefix else ref
+        if cand in by_qname:
+            uid = by_qname[cand]
+            if "::" in ref:
+                segs = []
+                rparts = ref.split("::")
+                for k in range(1, len(rparts) + 1):
+                    sub = "::".join([*(parts[:depth]), *rparts[:k]])
+                    if sub in by_qname:
+                        segs.append((rparts[k - 1], by_qname[sub]))
+                return uid, segs
+            return uid, [(ref, uid)]
+        for imp in imports_by_scope.get(prefix, []):
+            if imp.endswith("::*") or imp.endswith("::**"):
+                base = imp.rsplit("::", 1)[0]
+                imp_cand = f"{base}::{ref}"
+                if imp_cand in by_qname:
+                    return by_qname[imp_cand], [(ref, by_qname[imp_cand])]
+            elif imp.rsplit("::", 1)[-1] == ref and imp in by_qname:
+                return by_qname[imp], [(ref, by_qname[imp])]
+    return None, []
+
+
 def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
     """Parse and semantically resolve a deterministic list of ``(rel_path, text)`` SysML v2 files."""
     parse_results: list[ParseResult] = []
@@ -150,11 +318,99 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
     by_short: dict[str, str] = {}
     imports_by_scope: dict[str, list[str]] = {}
     raw_links: list[tuple[str, str | None, SysMLNode]] = []
+    references: list[RefOccurrence] = []
+    source_texts = {rel_path: text for rel_path, text in sources}
 
     for rel_path, text in sources:
         pr = parse_text(text, rel_path)
         parse_results.append(pr)
         syntax_diags.extend(pr.diagnostics)
+
+    def _register_symbol(
+        node: SysMLNode,
+        *,
+        kind: str,
+        is_def: bool,
+        qname: str,
+        parent_id: str | None,
+        scope: str,
+    ) -> SymbolEntry | None:
+        explicit_id = _explicit_seh_id(node)
+        eid = explicit_id or qname
+
+        if qname in by_qname:
+            first = symbols[by_qname[qname]]
+            semantic_diags.append(
+                SemanticDiagnostic(
+                    code="SYS-008",
+                    severity="error",
+                    file=node.span.file,
+                    line=node.span.line,
+                    col=node.span.col,
+                    element_id=eid,
+                    message=(
+                        f"Duplicate qualified SysML v2 symbol '{qname}' "
+                        f"(first declared at {first.node.span.file}:{first.node.span.line}:{first.node.span.col})"
+                    ),
+                    related_span=first.node.span.to_dict(),
+                )
+            )
+            return None
+
+        if eid in symbols:
+            first = symbols[eid]
+            semantic_diags.append(
+                SemanticDiagnostic(
+                    code="SYS-008",
+                    severity="error",
+                    file=node.span.file,
+                    line=node.span.line,
+                    col=node.span.col,
+                    element_id=eid,
+                    message=(
+                        f"Duplicate SysML v2 @seh::id '{eid}' on '{qname}' "
+                        f"(already assigned to '{first.qualified_name}' at "
+                        f"{first.node.span.file}:{first.node.span.line}:{first.node.span.col})"
+                    ),
+                    related_span=first.node.span.to_dict(),
+                )
+            )
+            return None
+
+        entry = SymbolEntry(
+            id=eid,
+            qualified_name=qname,
+            name=node.name,
+            kind=kind,
+            is_definition=is_def,
+            node=node,
+            parent_id=parent_id,
+            scope=scope,
+            has_explicit_id=explicit_id is not None,
+        )
+        symbols[eid] = entry
+        by_qname[qname] = eid
+        if node.short_name:
+            if node.short_name in by_short:
+                first_s = symbols[by_short[node.short_name]]
+                semantic_diags.append(
+                    SemanticDiagnostic(
+                        code="SYS-008",
+                        severity="error",
+                        file=node.span.file,
+                        line=node.span.line,
+                        col=node.span.col,
+                        element_id=eid,
+                        message=(
+                            f"Duplicate short name '<{node.short_name}>' on '{qname}' "
+                            f"(first declared at {first_s.node.span.file}:{first_s.node.span.line}:{first_s.node.span.col})"
+                        ),
+                        related_span=first_s.node.span.to_dict(),
+                    )
+                )
+            else:
+                by_short[node.short_name] = eid
+        return entry
 
     # Pass 1: Collect symbols, imports, inline attributes, and raw relationship nodes.
     def visit(node: SysMLNode, scope: str, parent_id: str | None) -> None:
@@ -172,64 +428,38 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
 
         if node.kind in _LINK_KINDS:
             raw_links.append((scope, parent_id, node))
-            # Inline `perform action foo : Bar { ... }` also declares a local action usage if named!
             if node.kind == "perform" and node.props.get("inline_action") and node.name:
                 qname = f"{scope}::{node.name}" if scope else node.name
-                if qname not in by_qname:
-                    eid = _explicit_seh_id(node) or qname
-                    entry = SymbolEntry(
-                        id=eid,
-                        qualified_name=qname,
-                        name=node.name,
-                        kind="action",
-                        is_definition=False,
-                        node=node,
-                        parent_id=parent_id,
-                        scope=scope,
-                    )
-                    symbols[eid] = entry
-                    by_qname[qname] = eid
+                entry = _register_symbol(
+                    node,
+                    kind="action",
+                    is_def=False,
+                    qname=qname,
+                    parent_id=parent_id,
+                    scope=scope,
+                )
+                if entry is not None:
                     for child in node.children:
-                        visit(child, qname, eid)
+                        visit(child, qname, entry.id)
             return
 
-        # `interface` or `connection` with `connect a to b` acts as a link AND optional element.
         if node.kind in ("interface", "connection") and not node.is_definition and "source" in node.props:
             raw_links.append((scope, parent_id, node))
             return
 
         if node.kind in _NAMED_KINDS and node.name:
             qname = f"{scope}::{node.name}" if scope else node.name
-            eid = _explicit_seh_id(node) or qname
-            if qname in by_qname:
-                semantic_diags.append(
-                    SemanticDiagnostic(
-                        code="SYS-008",
-                        severity="error",
-                        file=node.span.file,
-                        line=node.span.line,
-                        col=node.span.col,
-                        element_id=eid,
-                        message=f"Duplicate qualified SysML v2 symbol '{qname}'",
-                    )
-                )
-            else:
-                entry = SymbolEntry(
-                    id=eid,
-                    qualified_name=qname,
-                    name=node.name,
-                    kind=node.kind,
-                    is_definition=node.is_definition,
-                    node=node,
-                    parent_id=parent_id,
-                    scope=scope,
-                )
-                symbols[eid] = entry
-                by_qname[qname] = eid
-                if node.short_name:
-                    by_short[node.short_name] = eid
+            entry = _register_symbol(
+                node,
+                kind=node.kind,
+                is_def=node.is_definition,
+                qname=qname,
+                parent_id=parent_id,
+                scope=scope,
+            )
+            if entry is not None:
                 for child in node.children:
-                    visit(child, qname, eid)
+                    visit(child, qname, entry.id)
             return
 
         for child in node.children:
@@ -239,93 +469,85 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
         for top in pr.nodes:
             visit(top, "", None)
 
-    # Helper: resolve a reference string (qualified, local, imported, short-name, or dotted path `a.b`).
-    def resolve_ref(ref: str, scope: str) -> str | None:
-        ref = ref.strip()
-        if not ref:
-            return None
-        if ref in symbols:
-            return ref
-        if ref in by_qname:
-            return by_qname[ref]
-        if ref in by_short:
-            return by_short[ref]
+    def _record_ref_spans(
+        span: Span | None,
+        seg_targets: list[tuple[str, str]],
+        ref_kind: str,
+    ) -> None:
+        if span is None or not seg_targets:
+            return
+        src_text = source_texts.get(span.file, "")
+        if not src_text:
+            return
+        parsed_segs = _split_ref_segments(src_text, span)
+        # Match resolved segments onto parsed source segments from the right (or aligned index)
+        if len(parsed_segs) == len(seg_targets):
+            for (_, s_start, s_end, _), (_, tgt_id) in zip(parsed_segs, seg_targets):
+                references.append(
+                    RefOccurrence(
+                        target_id=tgt_id,
+                        file=span.file,
+                        start=s_start,
+                        end=s_end,
+                        raw_text=src_text[s_start:s_end],
+                        ref_kind=ref_kind,
+                    )
+                )
+        elif parsed_segs and len(seg_targets) == 1:
+            _, s_start, s_end, _ = parsed_segs[-1]
+            _, tgt_id = seg_targets[0]
+            references.append(
+                RefOccurrence(
+                    target_id=tgt_id,
+                    file=span.file,
+                    start=s_start,
+                    end=s_end,
+                    raw_text=src_text[s_start:s_end],
+                    ref_kind=ref_kind,
+                )
+            )
 
-        # Dotted feature chain: e.g. `dsp.pcm_in` or `afe.audio_out`
-        if "." in ref:
-            head, *rest = ref.split(".")
-            cur_id = resolve_ref(head, scope)
-            if cur_id is None:
-                return None
-            for seg in rest:
-                cur_sym = symbols[cur_id]
-                # 1. Direct child of cur_sym
-                cand = f"{cur_sym.qualified_name}::{seg}"
-                if cand in by_qname:
-                    cur_id = by_qname[cand]
-                    continue
-                # 2. Child of cur_sym's type definition(s) or specializations
-                found: str | None = None
-                for type_ref in (*cur_sym.node.typed_by, *cur_sym.node.specializes):
-                    type_id = resolve_ref(type_ref, cur_sym.scope)
-                    if type_id is not None:
-                        t_sym = symbols[type_id]
-                        t_cand = f"{t_sym.qualified_name}::{seg}"
-                        if t_cand in by_qname:
-                            found = by_qname[t_cand]
-                            break
-                if found is None:
-                    return None
-                cur_id = found
-            return cur_id
+    def resolve_and_track(ref: str, scope: str, span: Span | None, ref_kind: str) -> str | None:
+        uid, seg_targets = resolve_ref_in_scope(symbols, by_qname, by_short, imports_by_scope, ref, scope)
+        if uid is not None:
+            _record_ref_spans(span, seg_targets, ref_kind)
+        return uid
 
-        # Walk enclosing lexical scopes + their wildcard/direct imports
-        parts = scope.split("::") if scope else []
-        for depth in range(len(parts), -1, -1):
-            prefix = "::".join(parts[:depth])
-            cand = f"{prefix}::{ref}" if prefix else ref
-            if cand in by_qname:
-                return by_qname[cand]
-            for imp in imports_by_scope.get(prefix, []):
-                if imp.endswith("::*") or imp.endswith("::**"):
-                    base = imp.rsplit("::", 1)[0]
-                    imp_cand = f"{base}::{ref}"
-                    if imp_cand in by_qname:
-                        return by_qname[imp_cand]
-                elif imp.rsplit("::", 1)[-1] == ref and imp in by_qname:
-                    return by_qname[imp]
-        return None
-
-    # Pass 2: Resolve typing (:), specialization (:>), and port item_types.
+    # Pass 2: Resolve typing (:), specialization (:>), redefinition (:>>), and port item_types.
     for sym in symbols.values():
-        for tref in sym.node.typed_by:
+        type_spans = sym.node.ref_spans.get("typed_by", [])
+        for idx_t, tref in enumerate(sym.node.typed_by):
             if tref in _BUILTIN_TYPES:
                 continue
-            tid = resolve_ref(tref, sym.scope)
+            sp = type_spans[idx_t] if idx_t < len(type_spans) else None
+            tid = resolve_and_track(tref, sym.scope, sp, "typed_by")
             if tid is None:
                 semantic_diags.append(
                     SemanticDiagnostic(
                         code="SYS-002",
                         severity="error",
-                        file=sym.node.span.file,
-                        line=sym.node.span.line,
-                        col=sym.node.span.col,
+                        file=sp.file if sp else sym.node.span.file,
+                        line=sp.line if sp else sym.node.span.line,
+                        col=sp.col if sp else sym.node.span.col,
                         element_id=sym.id,
                         message=f"Unresolved type reference '{tref}' on {sym.kind} '{sym.qualified_name}'",
                     )
                 )
             else:
                 sym.resolved_types.append(tid)
-        for sref in sym.node.specializes:
-            sid = resolve_ref(sref, sym.scope)
+
+        spec_spans = sym.node.ref_spans.get("specializes", [])
+        for idx_s, sref in enumerate(sym.node.specializes):
+            sp = spec_spans[idx_s] if idx_s < len(spec_spans) else None
+            sid = resolve_and_track(sref, sym.scope, sp, "specializes")
             if sid is None:
                 semantic_diags.append(
                     SemanticDiagnostic(
                         code="SYS-002",
                         severity="error",
-                        file=sym.node.span.file,
-                        line=sym.node.span.line,
-                        col=sym.node.span.col,
+                        file=sp.file if sp else sym.node.span.file,
+                        line=sp.line if sp else sym.node.span.line,
+                        col=sp.col if sp else sym.node.span.col,
                         element_id=sym.id,
                         message=f"Unresolved specialization '{sref}' on {sym.kind} '{sym.qualified_name}'",
                     )
@@ -344,10 +566,15 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
                     sym.attributes["item_type"] = tsym.name
                     break
                 if tsym.kind == "port":
-                    # Look for `in item` / `out item` children inside the port def
                     for child in tsym.node.children:
                         if child.kind == "item" and child.typed_by:
-                            sym.attributes["item_type"] = child.typed_by[0].rsplit("::", 1)[-1]
+                            # Prefer the resolved item symbol's current name when resolved
+                            child_qname = f"{tsym.qualified_name}::{child.name}"
+                            child_sym = symbols.get(by_qname.get(child_qname, ""))
+                            if child_sym and child_sym.resolved_types:
+                                sym.attributes["item_type"] = symbols[child_sym.resolved_types[0]].name
+                            else:
+                                sym.attributes["item_type"] = child.typed_by[0].rsplit("::", 1)[-1]
                             if not sym.node.direction and child.direction:
                                 d = child.direction
                                 if sym.node.conjugated and d in ("in", "out"):
@@ -355,17 +582,23 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
                                 sym.attributes["direction"] = d
                             break
 
-    # Pass 3: Resolve relationships (allocate, perform, flow, interface/connection, satisfy, verify, transition).
+    def _first_span(node: SysMLNode, key: str) -> Span | None:
+        spans = node.ref_spans.get(key)
+        return spans[0] if spans else None
+
+    # Pass 3: Resolve relationships and record exact reference spans.
     links: list[dict[str, Any]] = []
     for idx, (scope, parent_id, node) in enumerate(raw_links, start=1):
         lid = _explicit_seh_id(node) or f"{scope or 'root'}::{node.kind}#{idx}"
-        span: Span = node.span
+        span = node.span
 
         if node.kind == "allocate":
             src_ref = str(node.props.get("source", ""))
             dst_ref = str(node.props.get("target", ""))
-            src_id = resolve_ref(src_ref, scope)
-            dst_id = resolve_ref(dst_ref, scope)
+            src_sp = _first_span(node, "source")
+            dst_sp = _first_span(node, "target")
+            src_id = resolve_and_track(src_ref, scope, src_sp, "allocate")
+            dst_id = resolve_and_track(dst_ref, scope, dst_sp, "allocate")
             if src_id is None or dst_id is None:
                 semantic_diags.append(
                     SemanticDiagnostic(
@@ -382,7 +615,8 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             links.append({"id": lid, "kind": "allocate", "source": src_id, "target": dst_id, "name": node.name, "span": span.to_dict()})
 
         elif node.kind == "perform":
-            act_id = resolve_ref(node.name, scope)
+            tgt_sp = _first_span(node, "target")
+            act_id = resolve_and_track(node.name, scope, tgt_sp, "perform")
             if act_id is None:
                 semantic_diags.append(
                     SemanticDiagnostic(
@@ -404,10 +638,13 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
         elif node.kind in ("flow", "interface", "connection"):
             src_ref = str(node.props.get("source", ""))
             dst_ref = str(node.props.get("target", ""))
-            src_id = resolve_ref(src_ref, scope)
-            dst_id = resolve_ref(dst_ref, scope)
+            src_sp = _first_span(node, "source")
+            dst_sp = _first_span(node, "target")
+            item_sp = _first_span(node, "item_type")
+            src_id = resolve_and_track(src_ref, scope, src_sp, node.kind)
+            dst_id = resolve_and_track(dst_ref, scope, dst_sp, node.kind)
             item_ref = node.props.get("item_type")
-            item_id = resolve_ref(str(item_ref), scope) if item_ref else None
+            item_id = resolve_and_track(str(item_ref), scope, item_sp, "flow_item") if item_ref else None
             if src_id is None or dst_id is None:
                 semantic_diags.append(
                     SemanticDiagnostic(
@@ -426,13 +663,18 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
                     SemanticDiagnostic(
                         code="SYS-002",
                         severity="error",
-                        file=span.file,
-                        line=span.line,
-                        col=span.col,
+                        file=item_sp.file if item_sp else span.file,
+                        line=item_sp.line if item_sp else span.line,
+                        col=item_sp.col if item_sp else span.col,
                         element_id=lid,
                         message=f"Unresolved flow item type '{item_ref}'",
                     )
                 )
+            resolved_item_name = (
+                symbols[item_id].name
+                if item_id and item_id in symbols
+                else (str(item_ref).rsplit("::", 1)[-1] if item_ref else None)
+            )
             links.append(
                 {
                     "id": lid,
@@ -440,7 +682,7 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
                     "source": src_id,
                     "target": dst_id,
                     "name": node.name,
-                    "item_type": str(item_ref).rsplit("::", 1)[-1] if item_ref else None,
+                    "item_type": resolved_item_name,
                     "item_id": item_id,
                     "span": span.to_dict(),
                 }
@@ -449,8 +691,10 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
         elif node.kind in ("satisfy", "verify"):
             req_ref = str(node.props.get("requirement", ""))
             tgt_ref = str(node.props.get("target", ""))
-            req_id = resolve_ref(req_ref, scope)
-            tgt_id = resolve_ref(tgt_ref, scope) if tgt_ref else parent_id
+            req_sp = _first_span(node, "requirement")
+            tgt_sp = _first_span(node, "target")
+            req_id = resolve_and_track(req_ref, scope, req_sp, node.kind)
+            tgt_id = resolve_and_track(tgt_ref, scope, tgt_sp, node.kind) if tgt_ref else parent_id
             if req_id is None or tgt_id is None:
                 semantic_diags.append(
                     SemanticDiagnostic(
@@ -478,8 +722,10 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
         elif node.kind == "transition":
             src_ref = str(node.props.get("source", ""))
             dst_ref = str(node.props.get("target", ""))
-            src_id = resolve_ref(src_ref, scope)
-            dst_id = resolve_ref(dst_ref, scope)
+            src_sp = _first_span(node, "source")
+            dst_sp = _first_span(node, "target")
+            src_id = resolve_and_track(src_ref, scope, src_sp, "transition")
+            dst_id = resolve_and_track(dst_ref, scope, dst_sp, "transition")
             if src_id is None or dst_id is None:
                 semantic_diags.append(
                     SemanticDiagnostic(
@@ -509,7 +755,8 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
 
         elif node.kind == "include_use_case":
             tgt_ref = str(node.props.get("target", ""))
-            tgt_id = resolve_ref(tgt_ref, scope)
+            tgt_sp = _first_span(node, "target")
+            tgt_id = resolve_and_track(tgt_ref, scope, tgt_sp, "include_use_case")
             if tgt_id is None:
                 semantic_diags.append(
                     SemanticDiagnostic(
@@ -538,19 +785,44 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
         syntax_diagnostics=syntax_diags,
         semantic_diagnostics=semantic_diags,
         links=links,
+        references=references,
+        source_texts=source_texts,
     )
 
 
-def resolve_path(entry: Path) -> ResolvedModel:
-    """Resolve either a single ``.sysml`` file or all ``.sysml`` files under a directory."""
-    if entry.is_file():
-        root = entry.parent
-        files = [entry]
-    else:
-        root = entry
-        files = sorted(p for p in entry.rglob("*.sysml") if p.is_file())
-    sources = [(p.relative_to(root).as_posix(), p.read_text(encoding="utf-8")) for p in files]
+def collect_project_sysml_files(source_dir: Path) -> list[Path]:
+    """Canonical project source-set collector: all ``.sysml`` files under ``source_dir``, sorted."""
+    base = source_dir.parent if source_dir.is_file() else source_dir
+    return sorted(p for p in base.rglob("*.sysml") if p.is_file())
+
+
+def resolve_path(entry_or_dir: Path) -> ResolvedModel:
+    """Resolve the complete project ``.sysml`` file set under ``entry_or_dir``'s directory.
+
+    Always resolves all ``.sysml`` files in the verified project directory so
+    ``inspect``, ``model_context``, ``lint``, ``writer``, ``syson``, and ``lsp``
+    operate on the exact same multi-file source set.
+    """
+    base = entry_or_dir.parent if entry_or_dir.is_file() else entry_or_dir
+    files = collect_project_sysml_files(base)
+    sources = [(p.relative_to(base).as_posix(), p.read_bytes().decode("utf-8")) for p in files]
     return resolve_files(sources)
+
+
+def scope_at_offset(resolved: ResolvedModel, rel_file: str, offset: int) -> str:
+    """Return the innermost lexical scope (qualified name) enclosing ``offset`` in ``rel_file``."""
+    best_scope = ""
+    best_len: int | None = None
+    for sym in resolved.symbols.values():
+        sp = sym.node.span
+        if sp.file != rel_file:
+            continue
+        if sp.start <= offset <= sp.end:
+            span_len = sp.end - sp.start
+            if best_len is None or span_len < best_len:
+                best_len = span_len
+                best_scope = sym.qualified_name if sp.body_start is not None and sp.body_start <= offset else sym.scope
+    return best_scope
 
 
 def project_to_ir(
@@ -570,7 +842,6 @@ def project_to_ir(
             return sym.parent_id
         return uid
 
-    # 1. Project components (parts, actors, ports), functions (actions), requirements, items
     for sym in resolved.symbols.values():
         if sym.kind == "package":
             continue
@@ -608,6 +879,7 @@ def project_to_ir(
             attrs["typed_by"] = list(sym.resolved_types)
         attrs["is_definition"] = sym.is_definition
         attrs["qualified_name"] = sym.qualified_name
+        attrs["has_explicit_id"] = sym.has_explicit_id
         attrs["span"] = sym.node.span.to_dict()
 
         elements[sym.id] = {
@@ -625,7 +897,6 @@ def project_to_ir(
             "attributes": attrs,
         }
 
-    # 2. Project links into canonical SEH relations
     for link in resolved.links:
         kind = link["kind"]
         if kind == "allocate":
@@ -730,7 +1001,6 @@ def project_to_ir(
                 }
             )
 
-    # 3. Extract behavioral viewpoints (use cases -> capabilities, states -> machines)
     vp_data, vp_issues = extract_viewpoints(resolved)
     issues = [
         *[f"Syntax error {d.file}:{d.line}:{d.col}: {d.message}" for d in resolved.syntax_diagnostics],
@@ -782,7 +1052,6 @@ def extract_viewpoints(resolved: ResolvedModel) -> tuple[dict[str, Any], list[st
                 "scenarios": [],
             }
         elif sym.kind == "state":
-            # A state with child states/transitions acts as a StateMachine container.
             child_states = [s for s in resolved.symbols.values() if s.kind == "state" and s.parent_id == sym.id]
             child_trans = [lk for lk in resolved.links if lk["kind"] == "transition" and lk.get("machine") == sym.id]
             if child_states or child_trans:

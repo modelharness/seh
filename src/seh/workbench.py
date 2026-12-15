@@ -53,7 +53,11 @@ class Workbench:
         self.records_path = args.records
         self.data, self.context, self.inputs, _ = explorer.snapshot(root, args)
         self.token = secrets.token_hex(24)
-        self.data["workbench"] = {"token": self.token, "nativePath": str(args.native_report or "")}
+        self.data["workbench"] = {
+            "token": self.token,
+            "nativePath": str(args.native_report or ""),
+            "supportsDrafting": self.data.get("backend", "capella") == "capella",
+        }
         self.data["gaps"] = review_gaps(self.data)
         self.pending: dict[str, str] = {}
         self.check_revision()
@@ -69,6 +73,11 @@ class Workbench:
 
     def draft(self, body: Document) -> Document:
         self.check_revision()
+        if self.data.get("backend", "capella") != "capella":
+            raise InspectionError(
+                "Interactive Arcadia layer drafting is not supported for SysML v2 models; "
+                "submit a SysML v2 proposal via `seh run-workflow` or `seh apply-change`."
+            )
         if (body["base"] != self.data["model_digest"] or body["evidence"] != self.data["evidence_digest"]):
             raise InspectionError("Stale revision. Reload Explorer.")
         fields = {"base", "evidence", "action", "requirement", "owner", "rationale"}

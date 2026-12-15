@@ -141,18 +141,155 @@ def brief(data):
     return "\n".join(lines) + "\n"
 
 
+def _build_sysmlv2_dataset(context, backend, records, *, has_records):
+    """Build a complete, honest Explorer dataset for a layerless SysML v2 model.
+
+    Never fakes 4-layer Arcadia coverage and never hides dangling evidence links
+    as zero findings: validates supplied records, computes containment /
+    allocation / deployment / exchange / satisfy paths, and reports coverage
+    applicability explicitly.
+    """
+    from .backends.sysmlv2.backend import get_resolved_model
+    from .backends.sysmlv2.linter_rules import lint_sysmlv2
+
+    resolved = get_resolved_model(context)
+    graph = backend.project(context)
+    quality = lint_sysmlv2(resolved, graph)
+
+    gaps = []
+    issues = list(graph.issues)
+    if has_records:
+        rec_check = evidence.validate_records(records, context)
+        if not rec_check["passed"]:
+            for err in rec_check["errors"]:
+                gaps.append({"id": "Evidence", "text": err})
+
+    # Build requirement traces from supplied records + native SysML v2 satisfy/verify links
+    traces = []
+    satisfy_by_req = {}
+    for rel in graph.relations:
+        if rel["type"] == "SysMLSatisfy":
+            satisfy_by_req.setdefault(rel["target"], []).append(rel)
+
+    for req in records.get("requirements", []):
+        if req.get("status") == "rejected":
+            continue
+        rid = req["id"]
+        linked = [
+            lk
+            for lk in records.get("links", [])
+            if lk["record_id"] == rid and lk.get("status") != "rejected"
+        ]
+        paths = []
+        for lk in linked:
+            mid = lk["model_id"]
+            if mid in graph.elements:
+                layer_key = graph.elements[mid].get("layer") or "SYSML"
+                paths.append(
+                    {
+                        "steps": {layer_key: mid},
+                        "realization_ids": [],
+                        "anchor_ids": [lk["id"]],
+                        "missing": [],
+                    }
+                )
+            else:
+                gaps.append({"id": rid, "text": f"Dangling evidence link {lk['id']} to unknown model ID {mid}."})
+        if not paths:
+            gaps.append({"id": rid, "text": "No explicit SysML v2 model link for this requirement."})
+        traces.append(
+            {
+                "requirement_id": rid,
+                "paths": paths,
+                "all_layers": False,
+                "coverage_status": "layerless_sysmlv2",
+            }
+        )
+
+    # Build canonical model_paths from containment, allocations, deployments, exchanges, and satisfy links
+    model_paths = []
+    for rel in graph.relations:
+        src, dst = rel.get("source"), rel.get("target")
+        if src in graph.elements and dst in graph.elements:
+            src_layer = graph.elements[src].get("layer") or "SYSML"
+            model_paths.append(
+                {
+                    "steps": {src_layer: src},
+                    "target_id": dst,
+                    "relation_id": rel["id"],
+                    "relation_type": rel["type"],
+                    "realization_ids": [rel["id"]],
+                    "anchor_ids": [],
+                    "missing": [],
+                }
+            )
+    for uid, elem in sorted(graph.elements.items()):
+        parent_id = elem.get("parent")
+        if parent_id and parent_id in graph.elements:
+            model_paths.append(
+                {
+                    "steps": {elem.get("layer") or "SYSML": uid},
+                    "target_id": parent_id,
+                    "relation_id": f"contains:{parent_id}->{uid}",
+                    "relation_type": "Containment",
+                    "realization_ids": [],
+                    "anchor_ids": [],
+                    "missing": [],
+                }
+            )
+
+    # Surface any SYS-* errors as structural findings so strict mode catches them honestly
+    for finding in quality["findings"]:
+        if finding["severity"] == "error":
+            gaps.append(
+                {
+                    "id": finding["rule"],
+                    "model_id": finding.get("element_id"),
+                    "text": finding["message"],
+                }
+            )
+
+    return {
+        "schema_version": 1,
+        "backend": "sysmlv2",
+        "coverage_mode": "layerless_sysmlv2",
+        "coverage_note": (
+            "SysML v2 model is layerless; 4-layer Arcadia OA/SA/LA/PA coverage is not applicable. "
+            "Structural integrity is evaluated via SYS-* lint rules, containment, allocations, "
+            "typed interfaces, and explicit requirement links."
+        ),
+        "status": "candidate_design",
+        "model_digest": context["base_digest"],
+        "model_paths": model_paths,
+        "evidence_digest": evidence.digest(records),
+        "records": records,
+        "elements": graph.elements,
+        "relations": graph.relations,
+        "traces": traces,
+        "gaps": gaps,
+        "issues": issues,
+        "unresolved_references": list(graph.unresolved_references),
+        "native_capella_validation": "not_applicable",
+        "native_sysml_validation": "not_run",
+        "behavioral_verification": "not_run",
+        "engineering_approval": "pending",
+        "quality": quality,
+        "views": graph.viewpoints,
+    }
+
+
 def snapshot(root, args):
     """Use the same revision-bound inputs in the local and offline Explorer."""
     from .backends import backend_for_project
-    from .backends.sysmlv2.linter_rules import lint_sysmlv2
 
     cfg, backend = backend_for_project(root, require_reference=args.workcopy is None)
     config = cfg.raw
     context = evidence.model_context(root, args.workcopy)
     if cfg.backend == "sysmlv2":
+        has_records = bool(getattr(args, "records", None))
         records = (
             guided.read_records(root, args.records, args.workcopy)
-            if getattr(args, "records", None)
+            if has_records
             else {
                 "schema_version": 1,
                 "sources": [],
@@ -163,31 +300,12 @@ def snapshot(root, args):
                 "links": [],
             }
         )
-        graph = backend.project(context)
-        quality = lint_sysmlv2(context["sysml_model"], graph)
-        data = {
-            "schema_version": 1,
-            "backend": "sysmlv2",
-            "status": "candidate_design",
-            "model_digest": context["base_digest"],
-            "model_paths": [],
-            "evidence_digest": evidence.digest(records),
-            "records": records,
-            "elements": graph.elements,
-            "relations": graph.relations,
-            "traces": [],
-            "gaps": [],
-            "issues": list(graph.issues),
-            "unresolved_references": list(graph.unresolved_references),
-            "native_capella_validation": "not_applicable",
-            "behavioral_verification": "not_run",
-            "engineering_approval": "pending",
-            "quality": quality,
-            "views": graph.viewpoints,
-        }
+        data = _build_sysmlv2_dataset(context, backend, records, has_records=has_records)
     else:
         records = guided.read_records(root, args.records, args.workcopy)
         data = architecture.build(context, records)
+        data["backend"] = cfg.backend
+        data["coverage_mode"] = "arcadia_4layer"
         data["quality"] = linter.lint_architecture(context, records=records)
         data["views"], issues = viewpoints.extract(context)
         data["issues"].extend(issues)

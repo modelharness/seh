@@ -300,11 +300,25 @@ def verify_outcomes(model, outcomes):
                         raise InspectionError("Exchange or port realization failed reload checks")
 
 
-def apply_change(root, records, proposal, destination, workcopy=None, allow_draft=False):
+def apply_change(root, records, proposal, destination, workcopy=None, allow_draft=False, *, standalone=False):
+    if not allow_draft:
+        raise InspectionError("M4 creates experimental workcopies only; use --allow-draft after reviewing the proposal")
     from .backends import backend_for_project
 
     cfg, backend = backend_for_project(root, require_reference=workcopy is None)
     if cfg.backend != "capella":
+        if cfg.backend == "sysmlv2":
+            from .backends.sysmlv2.writer import apply_sysmlv2_proposal
+
+            return apply_sysmlv2_proposal(
+                root,
+                records,
+                proposal,
+                destination,
+                workcopy,
+                allow_draft=allow_draft,
+                standalone=standalone,
+            )
         return backend.apply_proposal(
             root,
             records,
@@ -313,8 +327,6 @@ def apply_change(root, records, proposal, destination, workcopy=None, allow_draf
             workcopy,
             allow_draft=allow_draft,
         )
-    if not allow_draft:
-        raise InspectionError("M4 creates experimental workcopies only; use --allow-draft after reviewing the proposal")
     target = directory(root, destination)
     if "deployment" in proposal:
         from .deployment import frozen
