@@ -1,0 +1,71 @@
+name: Native Capella 7.1.0 validation
+on:
+  workflow_dispatch:
+    inputs:
+      records:
+        description: Evidence file in the trusted default branch
+        default: needs/generic-system.json
+        required: true
+        type: string
+      proposal:
+        description: Draft proposal to compare against the reference
+        default: proposals/generic-system-proposal.json
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  native-capella-validate:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [self-hosted, linux, capella-7.1.0]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13.7'
+      - name: Prepare isolated Python and Capella installations
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.lock.txt
+          .venv/bin/python -m pip install --no-build-isolation --no-deps .
+          mkdir -p work
+          cp -a "${CAPELLA_HOME:-/opt/capella}/." work/capella
+          .venv/bin/python tools/build_plugins.py --capella-dir work/capella \
+            --output-dir dist/seh-plugins --install-into work/capella
+          .venv/bin/python tools/build_plugins.py --verify --output-dir dist/seh-plugins
+      - name: Apply the draft and compare native findings
+        env:
+          RECORDS: ${{ inputs.records }}
+          PROPOSAL: ${{ inputs.proposal }}
+        run: |
+          xvfb-run -a .venv/bin/seh run-workflow native-ci \
+            --request "Compare the selected proposal against the reference" \
+            --records "$RECORDS" --proposal "$PROPOSAL" \
+            --destination native-candidate --allow-draft \
+            --capella work/capella/capella --open-session
+          .venv/bin/seh verify-audit-chain --json
+      - name: Summarize native findings
+        if: always() && hashFiles('reports/native-validation/native-ci/comparison.json') != ''
+        run: |
+          .venv/bin/seh format-native-pr-comment \
+            --comparison reports/native-validation/native-ci/comparison.json \
+            --output reports/native-validation/native-ci/delta.md
+          cat reports/native-validation/native-ci/delta.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-capella-validation
+          path: |
+            reports/native-validation/native-ci/
+            runs/native-ci/explanation.md
+            dist/seh-plugins/plugins-manifest.json
+          retention-days: 14
+          if-no-files-found: warn

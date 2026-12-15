@@ -1,0 +1,74 @@
+name: Draft SSS and SSDD reports
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Repository-relative versioned project; leave blank for the synthetic fixture
+        type: string
+        default: ''
+      profile:
+        description: Profile relative to the selected project
+        type: string
+        default: config/reporting.json
+permissions:
+  contents: read
+jobs:
+  reports:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      REQUESTED_PROJECT: ${{ inputs.project }}
+      REQUESTED_PROFILE: ${{ inputs.profile }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13.7'
+      - name: Install pinned Python packages
+        run: |
+          python -m pip install -r requirements.lock.txt -r requirements-reporting.lock.txt
+          python -m pip install --no-build-isolation --no-deps -e .
+      - name: Prepare isolated reporting tools
+        shell: pwsh
+        run: ./scripts/setup-reporting-tools.ps1
+      - name: Select versioned project or prepare manifest-matching demo
+        shell: pwsh
+        run: |
+          $repoPath = (Get-Location).Path
+          if ([string]::IsNullOrWhiteSpace($env:REQUESTED_PROJECT)) {
+            python scripts/prepare_reporting_demo.py work/reporting-ci --tools .tools/report-tools.json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $projectPath = Join-Path $repoPath 'work/reporting-ci'
+          } else {
+            if ([IO.Path]::IsPathRooted($env:REQUESTED_PROJECT)) { throw 'Project must be repository-relative' }
+            $projectPath = [IO.Path]::GetFullPath((Join-Path $repoPath $env:REQUESTED_PROJECT))
+            if (($projectPath -ne $repoPath) -and (-not $projectPath.StartsWith($repoPath + [IO.Path]::DirectorySeparatorChar))) { throw 'Project escapes checkout' }
+            if (-not (Test-Path -LiteralPath $projectPath -PathType Container)) { throw 'Versioned project is absent' }
+          }
+          if ([IO.Path]::IsPathRooted($env:REQUESTED_PROFILE)) { throw 'Profile must be project-relative' }
+          $profilePath = [IO.Path]::GetFullPath((Join-Path $projectPath $env:REQUESTED_PROFILE))
+          if (-not $profilePath.StartsWith($projectPath + [IO.Path]::DirectorySeparatorChar)) { throw 'Profile escapes project' }
+          "REPORT_PROJECT=$projectPath" >> $env:GITHUB_ENV
+      - name: Test real rendering and integrity
+        shell: pwsh
+        run: |
+          $env:SEH_REPORT_TOOLS = (Resolve-Path .tools/report-tools.json).Path
+          python -m pytest tests/integration/test_reporting.py --junitxml=reports/reporting-tests.xml
+      - name: Generate draft pair from one snapshot
+        shell: pwsh
+        run: |
+          seh generate-reports --project-root "$env:REPORT_PROJECT" --profile "$env:REQUESTED_PROFILE" --output reports/sss-ssdd/ci-draft --formats md,json,docx,pdf --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/verify_report_bundle.py "$env:REPORT_PROJECT/reports/sss-ssdd/ci-draft" --output "$env:REPORT_PROJECT/reports/sss-ssdd/ci-checks.json"
+      - name: Upload draft bundle and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: draft-sss-ssdd-and-checks
+          path: |
+            ${{ env.REPORT_PROJECT }}/reports/
+            reports/reporting-tests.xml
+            .tools/report-tools.json
+          if-no-files-found: warn

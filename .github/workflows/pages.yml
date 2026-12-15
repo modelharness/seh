@@ -1,0 +1,65 @@
+name: Live Explorer Demo (GitHub Pages)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'model/Generic System/**'
+      - 'needs/generic-system.json'
+      - 'proposals/generic-system-proposal.json'
+      - 'decisions/generic-system-budget-v2.json'
+      - 'decisions/generic-system-trade-v2.json'
+      - 'decisions/generic-system-resources.json'
+      - 'src/seh/**'
+      - 'config/**'
+      - 'requirements.lock.txt'
+      - 'pyproject.toml'
+      - 'scripts/demo.py'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-explorer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13.7'
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+      - name: Install SEH
+        run: |
+          python -m pip install -r requirements.lock.txt
+          python -m pip install --no-build-isolation --no-deps .
+      - name: Build and publish only the self-contained Explorer
+        run: |
+          python scripts/demo.py
+          mkdir -p reports/pages-site
+          cp work/demo/reports/explorer/index.html reports/pages-site/
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: reports/pages-site
+
+  deploy:
+    permissions:
+      pages: write
+      id-token: write
+    needs: build-explorer
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

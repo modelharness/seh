@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SEH Parametric Engineering Budget Study (v2)",
+  "type": "object",
+  "required": ["schema_version", "family_digest", "basis", "model", "products"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 2},
+    "family_digest": {"type": "string", "minLength": 1},
+    "basis": {"type": "string", "minLength": 1},
+    "model": {
+      "type": "object",
+      "required": ["mode_fields", "metrics"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "weight_field": {"type": ["string", "null"]},
+        "weight_total": {"type": "number", "exclusiveMinimum": 0},
+        "product_fields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["label"],
+            "additionalProperties": false,
+            "properties": {
+              "label": {"type": "string", "minLength": 1},
+              "unit": {"type": "string"},
+              "positive": {"type": "boolean"}
+            }
+          }
+        },
+        "mode_fields": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "required": ["label"],
+            "additionalProperties": false,
+            "properties": {
+              "label": {"type": "string", "minLength": 1},
+              "unit": {"type": "string"},
+              "positive": {"type": "boolean"},
+              "required": {"type": "boolean"}
+            }
+          }
+        },
+        "metrics": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "required": ["label", "direction", "formula"],
+            "additionalProperties": false,
+            "properties": {
+              "label": {"type": "string", "minLength": 1},
+              "unit": {"type": "string"},
+              "direction": {"enum": ["min", "max"]},
+              "positive_limit": {"type": "boolean"},
+              "formula": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["kind", "mode_field"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {"enum": ["mode_max", "mode_min", "mode_sum", "mode_weighted_mean"]},
+                      "mode_field": {"type": "string", "minLength": 1}
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["kind", "product_field"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {"const": "product_field"},
+                      "product_field": {"type": "string", "minLength": 1}
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["kind", "product_field", "mode_field"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "product_plus_mode_max",
+                          "ratio_product_to_weighted_mean",
+                          "ratio_product_to_mode_max"
+                        ]
+                      },
+                      "product_field": {"type": "string", "minLength": 1},
+                      "mode_field": {"type": "string", "minLength": 1}
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "products": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["limits", "modes"],
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "type": "object",
+            "additionalProperties": {"type": ["number", "null"]}
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": {"type": ["number", "null"]}
+          },
+          "modes": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {"type": ["number", "null"]}
+            }
+          }
+        }
+      }
+    }
+  }
+}

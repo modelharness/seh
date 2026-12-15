@@ -1,0 +1,252 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "revision": {
+      "type": "string",
+      "minLength": 1
+    },
+    "workcopy": {
+      "type": "string",
+      "minLength": 1
+    },
+    "records": {
+      "type": "string",
+      "minLength": 1
+    },
+    "documents": {
+      "type": "object",
+      "properties": {
+        "SSS": {
+          "type": "string",
+          "minLength": 1
+        },
+        "SSDD": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "SSS",
+        "SSDD"
+      ],
+      "additionalProperties": false
+    },
+    "roots": {
+      "type": "object",
+      "properties": {
+        "system": {
+          "type": "string",
+          "minLength": 1
+        },
+        "OA": {
+          "type": "string",
+          "minLength": 1
+        },
+        "SA": {
+          "type": "string",
+          "minLength": 1
+        },
+        "LA": {
+          "type": "string",
+          "minLength": 1
+        },
+        "PA": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "system",
+        "OA",
+        "SA",
+        "LA",
+        "PA"
+      ],
+      "additionalProperties": false
+    },
+    "formats": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "md",
+          "json",
+          "docx",
+          "pdf"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "requirements": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "classification": {
+            "enum": [
+              "system",
+              "modeling_obligation"
+            ]
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sa_anchor_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verification_method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "report_type": {
+            "enum": [
+              "functional",
+              "data",
+              "interface",
+              "nonfunctional",
+              "constraint"
+            ]
+          }
+        },
+        "required": [
+          "classification",
+          "category"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "narratives": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "model_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "text",
+          "source_ids",
+          "model_ids"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "include_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "figures": {
+      "type": "boolean"
+    },
+    "renderers": {
+      "type": "object",
+      "properties": {
+        "dot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "soffice": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pdftoppm": {
+          "type": "string",
+          "minLength": 1
+        },
+        "font_file": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "verification_evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "model_check",
+              "native_validation",
+                "scenario_result",
+                "criterion_result"
+            ]
+          },
+          "requirement_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "requirement_ids"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "project",
+    "revision",
+    "workcopy",
+    "records",
+    "documents",
+    "roots",
+    "formats",
+    "requirements"
+  ],
+  "additionalProperties": false
+}

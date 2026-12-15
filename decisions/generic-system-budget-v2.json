@@ -1,0 +1,202 @@
+{
+  "schema_version": 2,
+  "family_digest": "f7e6b84b51f0909e70437507be2d37b7ef169600c08545466f7a973eaf3ef654",
+  "basis": "Illustrative v2 parametric starter budget for Generic System (3 candidate architectures across 3 operating modes; all quantities are template assumptions).",
+  "model": {
+    "name": "generic_system_parametric_v2",
+    "weight_field": "duty_pct",
+    "weight_total": 100,
+    "product_fields": {
+      "energy_wh": {
+        "label": "Energy storage",
+        "unit": "Wh",
+        "positive": true
+      },
+      "mass_kg": {
+        "label": "System mass",
+        "unit": "kg",
+        "positive": true
+      }
+    },
+    "mode_fields": {
+      "duty_pct": {
+        "label": "Duty share",
+        "unit": "%",
+        "positive": false,
+        "required": true
+      },
+      "power_w": {
+        "label": "Power draw",
+        "unit": "W",
+        "positive": true,
+        "required": false
+      },
+      "latency_ms": {
+        "label": "Latency",
+        "unit": "ms",
+        "positive": false,
+        "required": false
+      },
+      "cpu_pct": {
+        "label": "Compute load",
+        "unit": "%",
+        "positive": false,
+        "required": false
+      }
+    },
+    "metrics": {
+      "peak_power_w": {
+        "label": "Peak power",
+        "unit": "W",
+        "direction": "min",
+        "positive_limit": true,
+        "formula": {
+          "kind": "mode_max",
+          "mode_field": "power_w"
+        }
+      },
+      "avg_power_w": {
+        "label": "Average power",
+        "unit": "W",
+        "direction": "min",
+        "positive_limit": true,
+        "formula": {
+          "kind": "mode_weighted_mean",
+          "mode_field": "power_w"
+        }
+      },
+      "endurance_h": {
+        "label": "Endurance",
+        "unit": "h",
+        "direction": "max",
+        "positive_limit": true,
+        "formula": {
+          "kind": "ratio_product_to_weighted_mean",
+          "product_field": "energy_wh",
+          "mode_field": "power_w"
+        }
+      },
+      "peak_latency_ms": {
+        "label": "Peak latency",
+        "unit": "ms",
+        "direction": "min",
+        "positive_limit": true,
+        "formula": {
+          "kind": "mode_max",
+          "mode_field": "latency_ms"
+        }
+      },
+      "mass_kg": {
+        "label": "System mass",
+        "unit": "kg",
+        "direction": "min",
+        "positive_limit": true,
+        "formula": {
+          "kind": "product_field",
+          "product_field": "mass_kg"
+        }
+      }
+    }
+  },
+  "products": {
+    "Baseline": {
+      "fields": {
+        "energy_wh": 120.0,
+        "mass_kg": 2.4
+      },
+      "limits": {
+        "peak_power_w": 25.0,
+        "avg_power_w": 15.0,
+        "endurance_h": 8.0,
+        "peak_latency_ms": 40.0,
+        "mass_kg": 3.5
+      },
+      "modes": {
+        "Idle": {
+          "duty_pct": 30,
+          "power_w": 4.0,
+          "latency_ms": 8.0,
+          "cpu_pct": 15
+        },
+        "Nominal": {
+          "duty_pct": 50,
+          "power_w": 11.0,
+          "latency_ms": 18.0,
+          "cpu_pct": 45
+        },
+        "Peak": {
+          "duty_pct": 20,
+          "power_w": 19.0,
+          "latency_ms": 28.0,
+          "cpu_pct": 75
+        }
+      }
+    },
+    "LowPower": {
+      "fields": {
+        "energy_wh": 100.0,
+        "mass_kg": 1.9
+      },
+      "limits": {
+        "peak_power_w": 25.0,
+        "avg_power_w": 15.0,
+        "endurance_h": 8.0,
+        "peak_latency_ms": 40.0,
+        "mass_kg": 3.5
+      },
+      "modes": {
+        "Idle": {
+          "duty_pct": 30,
+          "power_w": 2.5,
+          "latency_ms": 12.0,
+          "cpu_pct": 20
+        },
+        "Nominal": {
+          "duty_pct": 50,
+          "power_w": 7.5,
+          "latency_ms": 24.0,
+          "cpu_pct": 55
+        },
+        "Peak": {
+          "duty_pct": 20,
+          "power_w": 13.0,
+          "latency_ms": 36.0,
+          "cpu_pct": 85
+        }
+      }
+    },
+    "HighThroughput": {
+      "fields": {
+        "energy_wh": 150.0,
+        "mass_kg": 3.0
+      },
+      "limits": {
+        "peak_power_w": 25.0,
+        "avg_power_w": 15.0,
+        "endurance_h": 8.0,
+        "peak_latency_ms": 40.0,
+        "mass_kg": 3.5
+      },
+      "modes": {
+        "Idle": {
+          "duty_pct": 30,
+          "power_w": 6.0,
+          "latency_ms": 4.0,
+          "cpu_pct": 10
+        },
+        "Nominal": {
+          "duty_pct": 50,
+          "power_w": 14.0,
+          "latency_ms": 10.0,
+          "cpu_pct": 35
+        },
+        "Peak": {
+          "duty_pct": 20,
+          "power_w": 23.0,
+          "latency_ms": 15.0,
+          "cpu_pct": 60
+        }
+      }
+    }
+  }
+}

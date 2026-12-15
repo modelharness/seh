@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "seh"
+version = "0.2.0"
+description = "Systems Engineering Harness (ModelHarness) — deterministic MBSE workbench for Arcadia/Capella (and future SysML v2): bounded editing, MCP server, quality linting, HW/SW co-design, ReqIF 1.2, ICDs, offline Explorer, and tamper-evident audit chains"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+requires-python = ">=3.13,<3.14"
+authors = [{ name = "ModelHarness Contributors" }]
+keywords = ["mbse", "capella", "arcadia", "sysml-v2", "systems-engineering", "reqif", "mcp", "icd"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = ["capellambse==0.8.1", "jsonschema==4.26.0"]
+
+[project.urls]
+Homepage = "https://github.com/modelharness/seh"
+Repository = "https://github.com/modelharness/seh"
+Documentation = "https://github.com/modelharness/seh/blob/main/docs/README.md"
+Issues = "https://github.com/modelharness/seh/issues"
+"Live Demo" = "https://modelharness.github.io/seh/"
+
+[project.optional-dependencies]
+dev = ["pytest==9.1.1", "ruff==0.17.7", "mypy==2.4.1"]
+reporting = ["python-docx==1.2.0", "Jinja2==3.1.6", "pypdf==6.21.2", "pdf2image==1.17.0"]
+
+[project.scripts]
+seh = "seh.cli:main"
+seh-mcp = "seh.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
+
+[tool.setuptools.package-data]
+seh = ["schemas/*.json", "explorer.html"]
+"seh.reporting" = ["templates/*.j2"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["F", "E9", "W6", "B"]
+ignore = ["B023", "B028", "B904", "B905"]
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+module = ["seh.budgets", "seh.trades", "seh.layout", "seh.mcp_server", "seh.reqif", "seh.icd", "seh.provenance", "seh.linter", "seh.codesign", "seh.alternatives"]
+disallow_untyped_defs = true
+check_untyped_defs = true
+no_implicit_optional = true

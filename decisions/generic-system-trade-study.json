@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "TRADE-GENERIC-001",
+  "title": "Illustrative Generic System architecture trade study",
+  "decision_id": "DEC-001",
+  "model_ids": [
+    "1f1c01c1-52ae-5e71-ac6b-30954315dcee"
+  ],
+  "sources": [
+    {
+      "id": "ASSUMED-SCORES",
+      "kind": "assumption",
+      "statement": "Synthetic preference scores solely to demonstrate trade-study calculation and sensitivity; not measured engineering data.",
+      "locator": "Generic System starter fixture",
+      "accepted": false
+    },
+    {
+      "id": "ASSUMED-WEIGHTS",
+      "kind": "assumption",
+      "statement": "Illustrative weighting: clarity 0.6, implementation simplicity 0.4. Requires engineer review.",
+      "locator": "Generic System starter fixture",
+      "accepted": false
+    }
+  ],
+  "criteria": [
+    {
+      "id": "clarity",
+      "name": "Responsibility clarity",
+      "weight": 0.6,
+      "source_id": "ASSUMED-WEIGHTS",
+      "approved": false,
+      "scale": "0=least preferred; 100=most preferred"
+    },
+    {
+      "id": "simplicity",
+      "name": "Implementation simplicity",
+      "weight": 0.4,
+      "source_id": "ASSUMED-WEIGHTS",
+      "approved": false,
+      "scale": "0=least preferred; 100=most preferred"
+    }
+  ],
+  "alternatives": [
+    {
+      "id": "ALT-1",
+      "name": "Option 1",
+      "scores": {
+        "clarity": {
+          "value": 80,
+          "source_id": "ASSUMED-SCORES",
+          "rationale": "Synthetic illustrative preference, not a measurement"
+        },
+        "simplicity": {
+          "value": 50,
+          "source_id": "ASSUMED-SCORES",
+          "rationale": "Synthetic illustrative preference, not a measurement"
+        }
+      }
+    },
+    {
+      "id": "ALT-2",
+      "name": "Option 2",
+      "scores": {
+        "clarity": {
+          "value": 50,
+          "source_id": "ASSUMED-SCORES",
+          "rationale": "Synthetic illustrative preference, not a measurement"
+        },
+        "simplicity": {
+          "value": 80,
+          "source_id": "ASSUMED-SCORES",
+          "rationale": "Synthetic illustrative preference, not a measurement"
+        }
+      }
+    }
+  ]
+}

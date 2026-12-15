@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a bug in SEH CLI, MCP server, Explorer, or Capella plugin integration
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps / CLI command
+      placeholder: "seh inspect --json"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "OS, Python version, Capella version (e.g. Windows 11, Python 3.13.7, Capella 7.1.0)"
+    validations:
+      required: true

@@ -1,0 +1,242 @@
+{
+  "assumptions": [
+    {
+      "id": "ASM-001",
+      "resolution_question": "Replace generic placeholders with project-specific domain constraints.",
+      "source_ids": [
+        "SRC-001"
+      ],
+      "statement": "Starter model represents a generic three-component architecture template.",
+      "status": "draft"
+    }
+  ],
+  "decisions": [
+    {
+      "alternatives": [
+        "Option 1",
+        "Option 2",
+        "Option 3"
+      ],
+      "assumption_ids": [
+        "ASM-001"
+      ],
+      "id": "DEC-001",
+      "question": "Select baseline implementation option for Logical Component 2",
+      "rationale": "Template architectural decision awaiting domain trade study.",
+      "selected_alternative": null,
+      "source_ids": [
+        "SRC-001",
+        "SRC-002"
+      ],
+      "status": "draft"
+    }
+  ],
+  "links": [
+    {
+      "id": "LINK-OA-001",
+      "model_id": "1294117f-5c2b-5334-be05-9b03346e1a45",
+      "rationale": "Requirement 1 traces to Operational Activity 1.",
+      "record_id": "REQ-001",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-SA-001",
+      "model_id": "0e6d4d02-b1e8-5a29-a11f-dffdf52b7ee2",
+      "rationale": "Requirement 1 traces to System Function 1.",
+      "record_id": "REQ-001",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-LA-001",
+      "model_id": "1f1c01c1-52ae-5e71-ac6b-30954315dcee",
+      "rationale": "Requirement 1 traces to Logical Function 1.",
+      "record_id": "REQ-001",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-PA-001",
+      "model_id": "4769d9ec-54d1-5f86-9c6c-50748ca9439a",
+      "rationale": "Requirement 1 traces to Physical Function 1.",
+      "record_id": "REQ-001",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-OA-002",
+      "model_id": "d01f67b5-e8ed-5e07-b7ce-108b543eb253",
+      "rationale": "Requirement 2 traces to Operational Activity 2.",
+      "record_id": "REQ-002",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-SA-002",
+      "model_id": "7653a4fc-1bd7-5a43-831e-2c436dc86575",
+      "rationale": "Requirement 2 traces to System Function 2.",
+      "record_id": "REQ-002",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-LA-002",
+      "model_id": "3145be5a-0539-594f-af84-218defddda63",
+      "rationale": "Requirement 2 traces to Logical Function 2.",
+      "record_id": "REQ-002",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-PA-002",
+      "model_id": "355ca376-8b2e-59f3-8120-a89f406357b9",
+      "rationale": "Requirement 2 traces to Physical Function 2.",
+      "record_id": "REQ-002",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-OA-003",
+      "model_id": "c32ec06d-88ae-5a8f-b044-db6ac8ab12d4",
+      "rationale": "Requirement 3 traces to Operational Activity 3.",
+      "record_id": "REQ-003",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-SA-003",
+      "model_id": "1986697d-7c9b-5f69-91fe-2fcd1d943e07",
+      "rationale": "Requirement 3 traces to System Function 3.",
+      "record_id": "REQ-003",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-LA-003",
+      "model_id": "1c41956c-dc50-5e54-9ae3-3510254d5806",
+      "rationale": "Requirement 3 traces to Logical Function 3.",
+      "record_id": "REQ-003",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-PA-003",
+      "model_id": "6976674c-61ab-53a4-95d6-113d44aeeb11",
+      "rationale": "Requirement 3 traces to Physical Function 3.",
+      "record_id": "REQ-003",
+      "relation": "candidate_target",
+      "status": "draft"
+    },
+    {
+      "id": "LINK-PLACE-001",
+      "model_id": "98b79e49-c14f-4d87-ae36-08eaf0be94b1",
+      "rationale": "Candidate logical function container for REQ-001 refinement.",
+      "record_id": "REQ-001",
+      "relation": "placement",
+      "status": "draft"
+    }
+  ],
+  "needs": [
+    {
+      "assumption_ids": [],
+      "id": "NEED-001",
+      "source_ids": [
+        "SRC-001"
+      ],
+      "statement": "Need 1: the system shall support operational capability 1.",
+      "status": "draft"
+    },
+    {
+      "assumption_ids": [],
+      "id": "NEED-002",
+      "source_ids": [
+        "SRC-002"
+      ],
+      "statement": "Need 2: the system shall support operational capability 2.",
+      "status": "draft"
+    },
+    {
+      "assumption_ids": [],
+      "id": "NEED-003",
+      "source_ids": [
+        "SRC-003"
+      ],
+      "statement": "Need 3: the system shall support operational capability 3.",
+      "status": "draft"
+    }
+  ],
+  "requirements": [
+    {
+      "acceptance_criteria": [
+        "Acceptance criterion 1: verify function 1 behavior under nominal conditions."
+      ],
+      "assumption_ids": [
+        "ASM-001"
+      ],
+      "id": "REQ-001",
+      "need_ids": [
+        "NEED-001"
+      ],
+      "source_ids": [
+        "SRC-001"
+      ],
+      "statement": "Requirement 1: the system shall perform function 1 within defined limits.",
+      "status": "draft"
+    },
+    {
+      "acceptance_criteria": [
+        "Acceptance criterion 2: verify function 2 behavior under nominal conditions."
+      ],
+      "assumption_ids": [],
+      "id": "REQ-002",
+      "need_ids": [
+        "NEED-002"
+      ],
+      "source_ids": [
+        "SRC-002"
+      ],
+      "statement": "Requirement 2: the system shall perform function 2 within defined limits.",
+      "status": "draft"
+    },
+    {
+      "acceptance_criteria": [
+        "Acceptance criterion 3: verify function 3 behavior under nominal conditions."
+      ],
+      "assumption_ids": [],
+      "id": "REQ-003",
+      "need_ids": [
+        "NEED-003"
+      ],
+      "source_ids": [
+        "SRC-003"
+      ],
+      "statement": "Requirement 3: the system shall perform function 3 within defined limits.",
+      "status": "draft"
+    }
+  ],
+  "schema_version": 1,
+  "sources": [
+    {
+      "excerpt": "Stakeholder statement 1 describing generic capability 1.",
+      "id": "SRC-001",
+      "kind": "user_statement",
+      "locator": "starter-brief:section-1",
+      "status": "draft"
+    },
+    {
+      "excerpt": "Stakeholder statement 2 describing generic capability 2.",
+      "id": "SRC-002",
+      "kind": "user_statement",
+      "locator": "starter-brief:section-2",
+      "status": "draft"
+    },
+    {
+      "excerpt": "Stakeholder statement 3 describing generic capability 3.",
+      "id": "SRC-003",
+      "kind": "user_statement",
+      "locator": "starter-brief:section-3",
+      "status": "draft"
+    }
+  ]
+}

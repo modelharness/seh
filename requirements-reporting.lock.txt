@@ -1,0 +1,5 @@
+# Reporting additions tested with Python 3.13.7 and requirements.lock.txt
+python-docx==1.2.0
+Jinja2==3.1.6
+pypdf==6.21.2
+pdf2image==1.17.0

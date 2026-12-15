@@ -1,0 +1,371 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"
+    },
+    "status": {
+      "const": "draft"
+    },
+    "base_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "evidence_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "requirement_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "deployment": {
+      "type":"object", "additionalProperties":false, "required":["run","digest","decision_id"],
+      "properties":{"run":{"type":"string"},"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"decision_id":{"type":"string"}}
+    },
+    "decision": {
+      "type": "object", "additionalProperties": false, "required": ["id","run","digest"],
+      "properties": {
+        "id": {"type":"string","minLength":1},
+        "run": {"type":"string","minLength":1},
+        "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+      }
+    },
+    "operation_requirements": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "array",
+        "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"},
+        "uniqueItems": true,
+        "minItems": 1
+      }
+    },
+    "anchor_operations": {
+      "type": "array",
+      "items": {"type": "string"},
+      "uniqueItems": true
+    },
+    "affected_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_-]+$"},"action":{"const":"add_physical_link"},"parent_id":{"type":"string","minLength":1},"first_id":{"type":"string","minLength":1},"second_id":{"type":"string","minLength":1},"name":{"type":"string","minLength":1},"description":{"type":"string","minLength":1}},"required":["id","action","parent_id","first_id","second_id","name","description"]},
+          {"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_-]+$"},"action":{"const":"move_deployment"},"deployment_id":{"type":"string","minLength":1},"old_host_id":{"type":"string","minLength":1},"host_id":{"type":"string","minLength":1}},"required":["id","action","deployment_id","old_host_id","host_id"]},
+          {
+            "type":"object","additionalProperties":false,
+            "properties":{
+              "id":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_-]+$"},
+              "action":{"const":"deploy_component"},
+              "component_id":{"type":"string","minLength":1},
+              "host_id":{"type":"string","minLength":1}
+            },
+            "required":["id","action","component_id","host_id"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"},
+              "action": {"const": "rename_function"},
+              "function_id": {"type": "string", "minLength": 1},
+              "expected_name": {"type": "string"},
+              "name": {"type": "string", "minLength": 1}
+            },
+            "required": ["id","action","function_id","expected_name","name"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"},
+              "action": {"const": "split_leaf"},
+              "function_id": {"type": "string", "minLength": 1},
+              "expected_name": {"type": "string"},
+              "name": {"type": "string", "minLength": 1},
+              "second_name": {"type": "string", "minLength": 1},
+              "first_ports": {"type": "array", "uniqueItems": true, "items": {"type":"string"}},
+              "second_ports": {"type": "array", "uniqueItems": true, "items": {"type":"string"}}
+            },
+            "required": ["id","action","function_id","expected_name","name","second_name","first_ports","second_ports"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"
+              },
+              "action": {
+                "const": "add_function"
+              },
+              "parent_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "parent_id",
+              "name",
+              "description"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"
+              },
+              "action": {
+                "const": "add_component"
+              },
+              "parent_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              },
+              "is_actor": {
+                "type": "boolean"
+              },
+              "nature": {
+                "enum": [
+                  "BEHAVIOR",
+                  "NODE"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "parent_id",
+              "name",
+              "description"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"
+              },
+              "action": {
+                "const": "allocate_function"
+              },
+              "component_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "function_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "component_id",
+              "function_id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"
+              },
+              "action": {
+                "const": "add_exchange"
+              },
+                "realizes_exchange_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[^@]"
+                },
+              "parent_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_function_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "target_function_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "parent_id",
+              "source_function_id",
+              "target_function_id",
+              "name",
+              "description"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"
+              },
+              "action": {
+                "const": "add_realization"
+              },
+              "realizing_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "realized_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "realizing_id",
+              "realized_id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]+$"
+              },
+              "action": {
+                "const": "add_exchange_item"
+              },
+              "parent_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              },
+              "mechanism": {
+                "enum": [
+                  "UNSET",
+                  "OPERATION",
+                  "EVENT",
+                  "FLOW",
+                  "SHARED_DATA"
+                ]
+              },
+              "exchange_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "parent_id",
+              "name",
+              "description"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1
+    },
+    "expected_checks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "review_required": {
+      "const": true
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "status",
+    "base_digest",
+    "evidence_digest",
+    "requirement_ids",
+    "affected_ids",
+    "operations",
+    "rationale",
+    "expected_checks",
+    "review_required"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

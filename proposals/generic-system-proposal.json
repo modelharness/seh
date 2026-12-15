@@ -1,0 +1,30 @@
+{
+  "affected_ids": [
+    "98b79e49-c14f-4d87-ae36-08eaf0be94b1"
+  ],
+  "base_digest": "f7e6b84b51f0909e70437507be2d37b7ef169600c08545466f7a973eaf3ef654",
+  "evidence_digest": "6609a219c64b65ec568f165a881c9c7480dfbb836713a3738455361bfb904bb7",
+  "expected_checks": [
+    "Engineer reviews requirement and assumptions",
+    "No duplicate function name",
+    "Unrelated UUIDs preserved",
+    "Native Capella validation compared with baseline"
+  ],
+  "id": "PROP-GENERIC-001",
+  "operations": [
+    {
+      "action": "add_function",
+      "description": "Candidate refinement function for Requirement 1.",
+      "id": "OP-001",
+      "name": "Logical Function 4",
+      "parent_id": "98b79e49-c14f-4d87-ae36-08eaf0be94b1"
+    }
+  ],
+  "rationale": "Starter draft proposal demonstrating bounded additive editing on Generic System.",
+  "requirement_ids": [
+    "REQ-001"
+  ],
+  "review_required": true,
+  "schema_version": 1,
+  "status": "draft"
+}

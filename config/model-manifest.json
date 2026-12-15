@@ -1,0 +1,26 @@
+{
+  "capella_version": "7.1.0",
+  "files": [
+    {
+      "path": "model/Generic System/.project",
+      "sha256": "11e7f6ee3f0c56388084bd24da9bb9b8853541cd7ff92147337b958f3157d413"
+    },
+    {
+      "path": "model/Generic System/.settings/org.eclipse.core.resources.prefs",
+      "sha256": "1a5b17d8a429f89e30d0d5fc6e12e81d37ea8f6f3f4a206383f4af8564292ac0"
+    },
+    {
+      "path": "model/Generic System/Generic System.afm",
+      "sha256": "5e322129c9e0ce988e80473a66be0e7998ac037ecf8915a784be7b67073e8de5"
+    },
+    {
+      "path": "model/Generic System/Generic System.aird",
+      "sha256": "d96a22926e31dc44f7cf78f46e93f47cd766af4c61935ecf650a047ef021c443"
+    },
+    {
+      "path": "model/Generic System/Generic System.capella",
+      "sha256": "1c7109545c37d2bdb839f97edb1503fcf0d8cd42a0a0844003e941931f046367"
+    }
+  ],
+  "project": "Generic System"
+}

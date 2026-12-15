@@ -1,0 +1,1756 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>SEH · Architecture explorer</title>
+<style>
+*{box-sizing:border-box}
+:root{font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:#192f43;background:#f4f7fa;--line:#dce4ea;--muted:#506579;--accent:#006c66}
+body,h1,h2,h3,p{margin:0}button,input,select,textarea{font:inherit;color:inherit;border:1px solid #c4d0d9;background:white;border-radius:7px;padding:8px 12px}
+button,select,summary{cursor:pointer}button:hover{border-color:var(--accent);background:#edf8f7}
+:focus-visible{outline:3px solid #e59b29;outline-offset:2px}
+button{font-weight:600;text-align:left}button,code,p,dd,h2,h3,li{overflow-wrap:anywhere}
+header{background:#102b40;color:white}header>div,main,footer{max-width:1390px;margin:auto;padding:0 4vw}
+.row,nav,.tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.spread{justify-content:space-between}
+header .mini{color:#103047;background:#74e6cf;border-color:#74e6cf}.brand{font-weight:750;letter-spacing:.08em;font-size:17px;gap:10px}
+.brand span{font-weight:400;letter-spacing:0;color:#c1d4e3;font-size:14px}
+.top{padding-block:18px;border-bottom:1px solid #315065}
+h1{font-weight:600;font-size:clamp(23px,3vw,34px);letter-spacing:-.035em;padding:18px 0}
+h2{font-size:21px;letter-spacing:-.02em}h3{font-size:16px}
+nav{gap:0 16px}nav button{border:none;border-radius:0;color:#c2d7e7;padding:11px 2px;border-bottom:3px solid transparent;background:none;font-size:14px}
+.states,.capmap{margin:15px 0 24px}.capmap{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.capcenter{display:grid;place-items:center;text-align:center;background:#e6f4f3;color:#125254;font-size:17px;font-weight:600;padding:20px;border-radius:9px;overflow-wrap:anywhere}
+.neighbors{display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:6px}.neighbors button{text-align:center}
+.neighbors h3{text-align:center;color:#52697c;font-size:13px}.capcenter small{letter-spacing:.08em;text-transform:uppercase}
+.summarylinks{display:flex;gap:14px;flex-wrap:wrap;margin-top:14px}.summarylinks button{flex:1;min-width:135px}
+.scroll{overflow:auto;max-height:70vh}.participants{display:grid;grid-template-columns:repeat(var(--tracks),1fr);text-align:center;background:white;padding:14px 0;position:sticky;top:0;z-index:1}
+.message{background:linear-gradient(90deg, transparent calc(50% - 1px),#cadae5 50%,transparent calc(50% + 1px)) 0 0/calc(100% / var(--tracks)) 100%}
+.message summary{text-align:center;list-style:none}.message summary:hover{background:#e9f8f680}
+.message summary span{background:white;padding:0 8px}.signal{border-bottom:2px solid var(--accent);height:8px;position:relative;margin-bottom:6px}
+.signal b{position:absolute;bottom:-11px}.message .box{margin:10px}
+@media(max-width:700px){.capmap{grid-template-columns:1fr}}
+nav button:hover,nav button[aria-current=true]{color:white;border-color:#5be0c5;background:none}
+.tag,.eyebrow,small{font-size:12px;font-weight:600}.eyebrow{letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.tag{padding:4px 9px;background:#e5f3f0;color:#006560;border-radius:5px;display:inline-block}
+.warn{background:#fff1d9;color:#8c4d00}.top .tag{background:#25465c;color:#cae8ee}
+code{font:12px/1.5 Consolas,monospace;user-select:all}header code{color:#b2cbd9}
+main{padding-top:24px;min-height:60vh}section,.box,dialog{background:white;border:1px solid var(--line);border-radius:12px;padding:21px;margin-bottom:18px}
+section{box-shadow:0 2px 5px #182c4104}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.grid>*{min-width:0}.layer{border-top:4px solid var(--c);padding:15px;border-radius:9px;background:#f7f9fc}
+.OA{--c:#936219}.SA{--c:#00767b}.LA{--c:#4059ac}.PA{--c:#8547a2}
+.layer b,.key{color:var(--c)}.key{font-weight:700}.layer h3{margin-bottom:10px}
+.metric{width:100%;border:0;background:none;padding:5px 0;font-size:13px;color:var(--muted)}
+.metric strong{font-size:17px;color:#1a3548}
+.bar{display:block;height:5px;background:#e1e7ed;border-radius:6px;margin-top:4px;overflow:hidden}
+.bar i{display:block;background:var(--c);height:100%;border-radius:6px}
+p,.sub,footer{color:var(--muted);font-size:14px}.sub{margin:4px 0 16px}
+.line{padding:15px 0;border-top:1px solid var(--line)}
+.text{color:var(--accent);border:0;background:none;padding:1px 0;border-radius:2px}
+.primary,.primary:hover{background:var(--accent);color:white;border-color:var(--accent)}
+.primary:hover{background:#005854}.mini{font-size:13px}.primary,.mini{white-space:normal}
+.trace{margin:16px 0 10px;gap:24px}
+.step{position:relative;display:flex;flex-direction:column;gap:7px;border:1px solid var(--line);border-top:3px solid var(--c);border-radius:8px;padding:13px}
+.step:not(:last-child):after{content:"←";font-size:20px;position:absolute;right:-22px;top:37%;color:#52697c}
+.step.broken:not(:last-child):after{content:"···"}.missing{border:1px dashed #c38e3e;background:#fffaf2}
+.step .text{font-size:16px;color:#18334a}.step .owner{font-size:13px;font-weight:500;color:var(--muted)}
+.step small{color:var(--c)}.step code{color:#667b8d}
+summary{color:var(--accent);font-size:14px;font-weight:600}
+details{padding:10px 0}details p,details code,dialog code{display:block;margin:5px 0}
+.tools{margin:15px 0}.tools input{flex:1;min-width:150px}
+select{max-width:100%}
+.flow{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;gap:18px}
+.flow>div{text-align:center}.flow>button:last-child{text-align:right}
+.flow .arrow{color:var(--accent);border-bottom:1px solid #69b3ab;padding-bottom:5px}
+.list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:10px}
+.list button{display:flex;flex-direction:column;gap:5px;padding:13px}
+.list small{color:var(--c)}.list code{color:var(--muted)}
+dialog{margin:auto 0 auto auto;width:min(540px,100%);max-width:100%;height:100%;max-height:100%;border:0;border-radius:0;box-shadow:-8px 0 35px #0002;padding:26px}
+dialog::backdrop{background:#0b233e69}
+dialog .row:first-child{position:sticky;top:-26px;background:white;padding-block:10px;z-index:1}
+dialog h2{margin:13px 0 6px}dialog h3{margin-top:19px}
+form{max-width:820px}label{display:block;font-weight:600;margin:15px 0}
+label>*{width:100%;margin-top:6px;font-weight:400}textarea{resize:vertical}
+footer{padding-block:14px 36px}footer code{display:block}
+[hidden]{display:none!important}
+@media(max-width:900px){.grid{grid-template-columns:1fr 1fr}.trace{grid-template-columns:1fr;gap:24px}.step:not(:last-child):after{content:"↑";left:49%;top:100%}.step.broken:not(:last-child):after{content:"⋮"}nav{gap:10px}}
+@media(max-width:580px){.grid,.flow{grid-template-columns:1fr}.flow>button:last-child,.flow>div{text-align:left}.flow{gap:5px}section{padding:14px}.top code{display:none}nav button{padding:7px 1px;font-size:13px}.brand span{display:none}}
+.family{width:100%;border-collapse:collapse;margin:14px 0;text-align:left}
+.family td,.family th{padding:12px;border-bottom:1px solid var(--line);white-space:nowrap}
+.family thead{background:#f4f7fa;color:#40576b}
+.family .chosen,.vstep{background:#e7f5f2}
+button[aria-pressed=true]{color:white;background:#00635e;border-color:#00635e}
+.vroute{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:20px 0}
+.vstep{flex:1 0 142px;border:1px solid #badbd5;border-radius:9px;padding:14px;align-self:stretch}
+.vstep small{display:block;color:#385765;margin-bottom:6px}
+@media(max-width:650px){.vroute{flex-direction:column}.vstep{flex:auto}.vroute span{transform:rotate(90deg)}}
+.bbar{width:100%;height:6px;background:#dae5eb;border-radius:5px;overflow:hidden;margin:8px 0}
+.bbar i{display:block;height:100%;background:var(--accent)}.miss .bbar i{background:#ba580c}
+.budgets td,.budgets th{font-variant-numeric:tabular-nums}
+#bform input{width:106px;padding:6px}#bform label{display:grid;gap:4px;font-weight:600}
+#bform .row{margin:12px 0}#bform summary{font-weight:600}
+#bdownload{background:#00635e;color:white}#bdownload:disabled{opacity:.45;cursor:default}
+.tweights{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:16px;margin:16px 0}
+.tweights>*{background:#f1f6f8;padding:14px;border-radius:8px}
+.tweights output{float:right;color:var(--accent);font-weight:bold}
+.tweights input{display:block;accent-color:var(--accent);width:100%;padding:0;margin:10px 0 0}
+.tradelead{padding:16px 20px;background:#113348;color:white;border-radius:8px}
+.tradelead small{color:#83e5d5;letter-spacing:.09em}
+#tcap{width:135px}#tradeDownload{margin-left:auto}
+#decisionForm label{display:grid;gap:6px;margin:15px 0;font-weight:600}
+#decisionForm select,#decisionForm textarea{max-width:100%;min-width:0;font-weight:400}
+#decisionForm button[type=submit]{background:#00635e;color:white}
+#impactPreview .row{margin-top:10px}
+.depHost{background:#eaf1f6;border:2px solid #41647b;border-radius:12px;padding:18px;margin-top:18px}
+.depGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,295px),1fr));gap:12px;margin-top:14px}
+.depCard{background:white;padding:14px;border-radius:8px;border-top:4px solid #a6bcc9;min-width:0}
+.depCard.used{border-color:#007267}.depCard.used>small{color:#00635e}
+.depCard details{margin-top:8px;font-size:13px}
+.depCard h3 button{font-size:17px}
+.depCard .row{gap:6px;margin:6px 0}
+.gwrap{position:relative;border:1px solid var(--line);border-radius:10px;background:radial-gradient(#dce5ec 1px,transparent 1px) 0 0/22px 22px #fbfdff;overflow:hidden;height:600px;touch-action:none;user-select:none;cursor:grab}
+.gwrap.dragging{cursor:grabbing}
+.gwrap svg{width:100%;height:100%;display:block}
+.gcol{fill:#f1f6fa;stroke:#dce4ea;stroke-width:1}
+.gcolhead{font:700 12px/1 "Segoe UI",system-ui,sans-serif;fill:#3b566c;text-transform:uppercase;letter-spacing:.08em}
+.gnode{cursor:pointer;transition:opacity .15s ease}
+.gnode rect{fill:white;stroke:#9cb3c4;stroke-width:1.4;rx:8}
+.gnode.kind-req rect{fill:#eaf7f5;stroke:#00767b;stroke-width:1.8}
+.gnode.kind-OA rect{stroke:#936219}.gnode.kind-SA rect{stroke:#00767b}.gnode.kind-LA rect{stroke:#4059ac}.gnode.kind-PA rect{stroke:#8547a2}
+.gnode.kind-host rect{fill:#edf3f8;stroke:#385b74;stroke-width:1.8}
+.gnode.kind-ver rect{fill:#f7f5ff;stroke:#6848a8}
+.gnode.ver-passed rect{fill:#e7f6ee;stroke:#1a7a4c}.gnode.ver-failed rect{fill:#fdecec;stroke:#b42318}
+.gnode.active rect{stroke-width:3;filter:drop-shadow(0 3px 6px #102b4033)}
+.gnode.dim,.gedge.dim{opacity:.14}
+.gnode text{font:600 12px/1.2 "Segoe UI",system-ui,sans-serif;fill:#173044;pointer-events:none}
+.gnode .gsub{font:500 10.5px/1.2 "Segoe UI",system-ui,sans-serif;fill:#566e82}
+.gedge{fill:none;stroke:#7b94a8;stroke-width:1.5;transition:opacity .15s ease}
+.gedge.etype-trace{stroke:#00767b;stroke-dasharray:5 3}
+.gedge.etype-realization{stroke:#4059ac}
+.gedge.etype-allocation{stroke:#936219;stroke-dasharray:3 3}
+.gedge.etype-deployment{stroke:#8547a2;stroke-width:1.8}
+.gedge.etype-verification{stroke:#1a7a4c;stroke-dasharray:6 3}
+.gedge.etype-exchange{stroke:#4d6b80}
+.gedge.active{stroke-width:3;opacity:1}
+.ginfo{margin-top:12px;padding:12px 15px;border:1px solid var(--line);border-radius:8px;background:#f7fafc}
+.diffkpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:14px 0}
+.diffkpi{padding:14px;border-radius:9px;border:1px solid var(--line);background:#f7f9fc}
+.diffkpi strong{display:block;font-size:24px;line-height:1.2}
+.diffkpi.add{border-top:4px solid #1a7a4c;background:#effaf3}.diffkpi.add strong{color:#15643d}
+.diffkpi.rem{border-top:4px solid #b42318;background:#fef2f2}.diffkpi.rem strong{color:#9a1c13}
+.diffkpi.mod{border-top:4px solid #b86e00;background:#fff8eb}.diffkpi.mod strong{color:#8c4d00}
+.diffbefore{background:#fef2f2;color:#8c1d18;padding:3px 7px;border-radius:5px;display:inline-block}
+.diffafter{background:#ecfdf3;color:#15643d;padding:3px 7px;border-radius:5px;display:inline-block}
+.diffcard{padding:12px 14px;border-radius:8px;border:1px solid var(--line);margin:8px 0}
+.diffcard.add{border-left:4px solid #1a7a4c;background:#f7fcf9}
+.diffcard.rem{border-left:4px solid #b42318;background:#fff8f8}
+.cmdbox{display:block;padding:12px 14px;background:#102b40;color:#d6f5ec;border-radius:8px;font:12.5px/1.55 Consolas,monospace;white-space:pre-wrap;word-break:break-all;margin:10px 0}
+.rpgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.rpgrid label{margin:4px 0}
+.scope{background:#f2f7fa;padding:16px;border:1px solid #d1e0e9;border-radius:10px;margin:15px 0}
+#proposalForm :is(input,textarea,select){font-weight:400;width:100%;margin-top:5px}
+#proposalOutput{margin-top:12px;overflow-wrap:anywhere}
+#proposalOutput .cmdbox{max-height:230px;overflow:auto}
+#proposalOutput button,#proposalForm button{width:100%;text-align:center}
+#proposalOutput button:disabled,#proposalForm button:disabled{opacity:.55}
+#proposalOutput h3{margin-top:12px}
+#proposalForm .rpgrid{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+#proposalForm .rpgrid label{min-width:0}
+.tools input[type=checkbox]{flex:none;min-width:0;accent-color:var(--accent)}
+.local-review .top{padding-block:12px}
+.local-review h1{padding:10px 0 4px;font-size:26px}
+.local-review main{padding-top:16px}
+.local-review .gwrap{height:clamp(360px,calc(100dvh - 440px),790px)}
+.local-review #ginfo{margin:10px 0;min-height:58px;padding:8px 14px}
+#ginfo .sub{margin:0}
+.gnode:focus-visible rect{stroke:#00635e;stroke-width:3}
+.qbanner{display:flex;flex-wrap:wrap;gap:18px;align-items:center;padding:18px 20px;border-radius:10px;border:1px solid var(--line);background:linear-gradient(135deg,#f3faf7,#f6f9fc);margin:12px 0}
+.qgrade{min-width:86px;padding:12px 14px;border-radius:10px;text-align:center;color:white;font-weight:800;line-height:1.1}
+.qgrade strong{display:block;font-size:32px}.qgrade small{font-size:11px;letter-spacing:.08em;text-transform:uppercase;opacity:.9}
+.qgrade.grade-A{background:#15643d}.qgrade.grade-B{background:#00767b}.qgrade.grade-C{background:#9b6200}.qgrade.grade-D{background:#c2410c}.qgrade.grade-F{background:#b42318}
+.qcatgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin:14px 0}
+.qcat{padding:12px 14px;border-radius:9px;border:1px solid var(--line);background:#fbfdff;text-align:left;cursor:pointer}
+.qcat[aria-pressed=true]{border-color:var(--accent);background:#eaf7f5}
+.qcat .row{margin-bottom:6px}
+.qsev{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;text-transform:uppercase}
+.qsev.sev-error{background:#fdecec;color:#9a1c13}.qsev.sev-warning{background:#fff4db;color:#8c4d00}.qsev.sev-info{background:#e7f3fb;color:#14527a}
+</style>
+</head>
+<body>
+<header><div>
+<div class="row spread top"><div class="row brand"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path d="M2 9 15 2 28 9 15 16Z" fill="#74e6cf"/><path d="m2 15 13 7 13-7M2 21l13 7 13-7" stroke="#74e6cf" stroke-width="2" fill="none"/></svg>SEH <span>Architecture explorer</span></div><div class="row"><code id="digest"></code><span class="tag" id="revision"></span></div></div>
+<div class="row spread"><h1></h1><button class="mini" data-page="New need">＋ New need</button></div>
+<nav aria-label="Viewpoints"></nav>
+</div></header>
+<main><div id="view"></div>
+<section id="intake" hidden>
+<h2>Capture a stakeholder need</h2>
+<p>Keep the stakeholder’s exact words. Add a proposed requirement only when its acceptance criteria are known.</p>
+<form id="draft">
+<label>Stable ID suffix<input name="key" required pattern="[A-Za-z0-9_\-]+" placeholder="e.g. PLAYBACK-02"></label>
+<label>Source locator<input name="locator" required placeholder="Interview, date and speaker or document section"></label>
+<label>Source type<select name="kind"><option value="user_statement">Stakeholder statement</option><option value="document">Document</option></select></label>
+<label>Verbatim need<textarea name="statement" rows="3" required></textarea></label>
+<label>Draft requirement (optional)<textarea name="requirement" rows="2"></textarea></label>
+<label>Acceptance criteria (one per line)<textarea name="criteria" rows="3"></textarea></label>
+<p class="sub">Download a new evidence file containing this draft and the existing records. Save it under needs/ for Codex to validate. Your model and existing files stay unchanged.</p>
+<button class="primary" type="submit">Download draft JSON</button>
+<p id="notice" role="status"></p>
+</form></section></main>
+<dialog aria-label="Element details"></dialog>
+<footer><span id="modeLabel">Offline snapshot</span> · Candidate design only · <span id="checks"></span>
+<details><summary>Input revisions</summary><code id="revisions"></code></details></footer>
+<script id="data" type="application/json">__ARCHITECTURE__</script>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const data=JSON.parse($("#data").textContent), evidence=data.records, nodes=data.elements, edges=data.relations;
+const layers={OA:"Operational analysis",SA:"System analysis",LA:"Logical architecture",PA:"Physical architecture"};
+const pages=["Overview","Traceability","Graph","Diff","Quality","Structure","Realizations","Interfaces","Deployment","Capabilities","Scenarios","State machines","Verification","Review"];
+if(data.codesign)pages.splice(pages.indexOf("Quality")+1,0,"Co-design");
+const records=new Map(Object.values(evidence).filter(Array.isArray).flat().map(r=>[r.id,r]));
+const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+const all=Object.values(nodes).sort((a,b)=>a.name.localeCompare(b.name));
+const allocation="ComponentFunctionalAllocation";
+const owners=id=>edges.filter(e=>e.type===allocation && e.target===id);
+const name=id=>nodes[id]?.name||id;
+const button=(id,cls="")=>`<button class="text ${cls}" data-id="${esc(id)}">${esc(name(id))}</button>`;
+const tag=(value,warn=false)=>`<span class="tag ${warn?"warn":""}">${esc(value)}</span>`;
+const empty=text=>`<p class="line">${esc(text)}</p>`;
+const problems=[...data.gaps,...data.issues.map(text=>({id:"Model",text})),...data.unresolved_references.map(r=>({id:r.source,text:`Unresolved ${r.attribute} ${r.reference}`}))];
+const ids=items=>items.map(esc).join(", ");
+const realizationLabel=r=>r.type==="PartDeploymentLink"?"deployed on":r.type===allocation?"performs":r.type.endsWith("Realization")?"realizes":"sends";
+const dialog=$("dialog");
+let page="Overview",layer="",kind="",query="",selected="";
+$("h1").textContent=data.project;
+document.title=data.project+" · SEH";
+$("#revision").textContent=data.workcopy?"Workcopy · "+data.workcopy:"Reference snapshot";
+$("#digest").textContent=data.model_digest.slice(0,12);
+$("#revisions").textContent="Model "+data.model_digest+" · Evidence "+data.evidence_digest;
+
+$("#checks").textContent="Native comparison · "+data.native_capella_validation.replaceAll("_"," ")+" · Supplied tests · "+data.behavioral_verification.replaceAll("_"," ");
+const {scenarios,machines,capabilities}=data.views;
+const catalog={Scenarios:scenarios,"State machines":machines,Capabilities:capabilities};
+let focusNode="";
+const jump=(page,id,text)=>`<button class="text" data-page="${page}" data-object="${esc(id)}">${esc(text)} ↗</button>`;
+const focusButton=(id,label)=>`<button class="mini ${focusNode===id?"primary":""}" data-focus="${esc(id)}">${esc(label)}</button>`;
+const nativeId=(title,id)=>id?`<p>${title} · <code>${esc(id)}</code></p>`:"";
+function viewpoint(){
+    const options=Object.values(catalog[page]).sort((a,b)=>Object.keys(layers).indexOf(a.layer)-Object.keys(layers).indexOf(b.layer)||a.name.localeCompare(b.name));
+    if(!options.length)return `<section><h2>${page}</h2>${empty("No native elements of this kind in the saved model.")}</section>`;
+    const item=catalog[page][selected]||options[0];
+    selected=item.id;
+    return `<section><div class="row spread"><h2>${page} · ${options.length}</h2>
+    <select id="object" aria-label="${page}">${options.map(o=>`<option value="${esc(o.id)}" ${item===o?"selected":""}>${esc(o.layer)} · ${esc(o.name||o.type)} · ${esc(o.id.slice(0,8))}</option>`).join("")}</select></div>
+    <p class="sub"><code>${esc(item.id)}</code></p>
+    ${page==="Scenarios"?scenarioView(item):page==="Capabilities"?capabilityView(item):machineView(item)}</section>`;
+}
+function scenarioView(s){
+    const roles=Object.keys(s.roles), visible=s.messages.filter(m=>!focusNode||[m.sender,m.receiver].includes(focusNode));
+    const cap=capabilities[s.capability];
+    const role=id=>s.roles[id]?.name||"Unknown role";
+    const center=id=>(roles.indexOf(id)+0.5)*100/roles.length;
+    return `<div class="row spread">${cap?jump("Capabilities",cap.id,cap.name):""}
+       ${s.realizes.map(r=>scenarios[r.target]?jump("Scenarios",r.target,"Realizes "+scenarios[r.target].name):"").join("")}
+       ${focusButton("","All messages · "+s.messages.length)}</div>
+       <p class="sub">Select a participant to filter. Message numbers follow the saved send fragments. ${s.fragments.length?"Branches and loops are flattened for inspection.":""} This view does not simulate execution.</p>
+       <div class="scroll"><div class="sequence" style="min-width:${Math.max(1,roles.length)*175}px;--tracks:${Math.max(roles.length,1)}">
+       <div class="participants">${roles.map(id=>`<div>${focusButton(id,role(id))}<br>${nodes[s.roles[id].element]?button(s.roles[id].element,"mini"):""}${nativeId("Role",id.slice(0,8))}</div>`).join("")}</div>
+       ${visible.map(m=>{
+           const left=center(m.sender),right=center(m.receiver),reverse=right<left;
+           return `<details class="message"><summary><span>${s.messages.indexOf(m)+1} · ${esc(m.name)}</span>
+           <div class="signal" style="margin-left:${Math.max(0,Math.min(left,right))}%;width:${Math.abs(left-right)}%"><b style="${reverse?"left":"right"}:-5px">${left===right?"↻":reverse?"◀":"▶"}</b></div></summary>
+           <div class="box">${esc(role(m.sender))} → ${esc(role(m.receiver))}${nativeId("Message",m.id)}${nativeId("Send",m.send)}${nativeId("Receive",m.receive)}${nativeId("Operation",m.operation)}
+           ${edges.filter(r=>r.id===m.operation).map(relation).join("")}</div></details>`;
+       }).join("")||empty("No recorded messages in this selection.")}</div></div>
+       ${data.verification.criteria.flatMap(c=>c.results.filter(r=>r.scenario_id===s.id).map(r=>jump("Verification",c.requirement_id,r.test_id+" · "+r.status))).join(" ")}`;
+}
+function machineView(m){
+    const stateName=id=>{
+        const node=m.states[id];
+        if(!node)return "Unknown state";
+        const label=node.name||node.type;
+        return Object.values(m.states).filter(s=>(s.name||s.type)===label).length>1?label+" · "+id.slice(0,6):label;
+    };
+    const transitions=m.transitions.filter(t=>!focusNode||[t.source,t.target].includes(focusNode));
+    const stateButton=id=>m.states[id]?focusButton(id,stateName(id)):tag("Missing endpoint",true);
+    const children=Object.values(m.states);
+    const neighbors=(title,ids)=>`<div class="neighbors"><h3>${title}</h3>${[...new Set(ids)].map(stateButton).join("")||"<p>None recorded</p>"}</div>`;
+    return `<div class="row spread"><h3>${nodes[m.owner]?button(m.owner):esc(m.name)}</h3>${focusButton("","All transitions · "+m.transitions.length)}</div>
+        <p class="sub">Select a state or mode to see its incoming and outgoing transitions. Follow an endpoint to move through the machine.</p>
+        <div class="row states">${children.map(n=>stateButton(n.id)).join("")}</div>
+        ${focusNode?`<div class="capmap">
+        ${neighbors("Incoming →",transitions.filter(t=>t.target===focusNode).map(t=>t.source))}
+        <div class="capcenter"><small>${esc(m.states[focusNode].type)}</small>${esc(stateName(focusNode))}
+        ${m.states[focusNode].parent?"inside "+stateButton(m.states[focusNode].parent):""}</div>
+        ${neighbors("→ Outgoing",transitions.filter(t=>t.source===focusNode).map(t=>t.target))}</div>
+        <details><summary>State and region IDs</summary>${nativeId("State",focusNode)}${nativeId("Region",m.states[focusNode].region)}</details>`:""}
+        ${transitions.map(t=>`<div class="flow line">${stateButton(t.source)}<div>
+        <div class="arrow">${esc(t.name||t.triggers.map(v=>v.name||v.type).join(", ")||"Transition")} →</div>
+        ${t.guard?tag("Guard · "+(t.guard.name||t.guard.id.slice(0,8)),true):""}
+        <details><summary>Native links</summary>${nativeId("Transition",t.id)}${nativeId("Guard",t.guard?.id)}
+        ${t.triggers.map(v=>nativeId("Trigger",v.id)+edges.filter(r=>r.id===v.id).map(relation).join("")).join("")}</details>
+        </div>${stateButton(t.target)}</div>`).join("")||empty("No transitions in scope.")}`;
+}
+function capabilityView(c){
+    const links=(rels,label)=>rels.map(r=>`<div class="line"><p>${label}</p>${jump("Capabilities",r.target,capabilities[r.target].name)}<br><code>${esc(r.id)}</code></div>`).join("");
+    const lower=Object.values(capabilities).flatMap(v=>v.realizes.filter(r=>r.target===c.id).map(r=>({id:r.id,target:v.id})));
+    const groups=["Participants","Functions & activities","Functional chains"];
+    const group=i=>i.type==="FunctionalChain"?2:nodes[i.id]?.category==="function"?1:0;
+    return `<div class="row"><h3>${esc(c.name)}</h3>${tag(c.type)}</div>
+      <div class="capmap"><div>${links(c.realizes,"← Realizes")||empty("No upstream realization")}</div>
+      <div class="capcenter"><small>${esc(c.layer)} · Selected capability</small>${esc(c.name)}</div><div>${links(lower,"← Realized by")||empty("No downstream realization")}</div></div>
+      ${links(c.includes,"Includes")}
+      <h3>Scenarios · ${c.scenarios.length}</h3><div class="row states">${c.scenarios.map(i=>jump("Scenarios",i,scenarios[i].name)).join("")||"<p>No owned scenarios.</p>"}</div>
+      <div class="capmap">${groups.map((label,i)=>{
+          const members=c.involved.filter(n=>group(n)===i);
+          return `<div><h3>${label} · ${members.length}</h3>${members.map(v=>`<div class="line">${nodes[v.id]?button(v.id):esc(v.name||v.type)}
+          <details><summary>Involvement</summary>${nativeId("Element",v.id)}${nativeId("Link",v.link_id)}</details></div>`).join("")}</div>`;
+      }).join("")}</div>`;
+}
+function verificationView(){
+    const v=data.verification;
+    return `<section><h2>Verification · ${v.criteria.length} criteria</h2><p class="sub">Outcomes come from supplied test observations. A passing result still requires engineering review.</p>
+        <div class="row states">${focusButton("","All requirements")}${Object.entries(v.requirements).map(([i,status])=>focusButton(i,i+" · "+status.replace("_"," "))).join("")}</div>
+        ${v.criteria.filter(c=>!focusNode||focusNode===c.requirement_id).map(c=>`<div class="line">
+        <div class="row spread">${jump("Traceability",c.requirement_id,c.requirement_id)}${tag(c.status.replace("_"," "),c.status!=="passed")}</div>
+        <h3>${esc(c.criterion)}</h3><p>Needs · ${ids(c.need_ids)} · Sources · ${ids(c.source_ids)}</p>
+        <code>${esc(c.criterion_id)}</code>
+        ${c.results.map(r=>`<details><summary>${esc(r.test_id)} · ${esc(r.status)} · ${esc(r.executed_at)}</summary>
+        <p>${esc(r.method)} · ${esc(r.observed)}</p>${r.scenario_id?jump("Scenarios",r.scenario_id,scenarios[r.scenario_id].name):""}
+        ${nativeId("Result",r.path)}${nativeId("Artifact",r.artifact)}${nativeId("SHA-256",r.artifact_sha256)}</details>`).join("")}</div>`).join("")||empty("No active criteria.")}</section>`;
+}
+function nativeView(){
+    const n=data.native_comparison;
+    if(!n)return `<section><h2>Capella validation</h2><p>No native comparison supplied for this snapshot.</p></section>`;
+    return `<section><div class="row spread"><h2>Capella validation</h2>${tag(n.status.replaceAll("_"," "),n.status!=="no_errors")}</div>
+        ${["Error","Warning","Info"].map(k=>`<div class="line"><b>${k}</b> · ${n.before[k]} → ${n.after[k]} · ${n.added[k]} introduced · ${n.removed[k]} removed</div>`).join("")}
+        ${["introduced","resolved"].map(key=>`<details><summary>${key==="introduced"?"Introduced":"Removed"} findings</summary>${n[key].map(f=>`<div class="line">${tag(f.rule)} ${esc(f.level)} × ${esc(f.count)}<p>${esc(f.message)}</p><code>${esc(f.resource)}</code></div>`).join("")}</details>`).join("")}
+        ${Object.values(n.disabled_constraints).flat().map(t=>`<p>${esc(t)}</p>`).join("")}</section>`;
+}
+function trace(t){
+    const r=records.get(t.requirement_id);
+    const needs=r.need_ids.map(i=>records.get(i));
+    const sourceIds=new Set([...r.source_ids,...needs.flatMap(n=>n.source_ids)]);
+    const assumptions=new Set([...r.assumption_ids,...needs.flatMap(n=>n.assumption_ids)]);
+    const path=p=>`<div class="grid trace">${Object.keys(layers).map((l,index)=>{
+        const id=p.steps[l],next=p.steps[Object.keys(layers)[index+1]];
+        return `<div class="step ${l} ${id?"":"missing"} ${!id||!next?"broken":""}"><small>${l} · ${layers[l]}</small>
+          ${id?`${button(id)}<code>${esc(id.slice(0,8))}</code>${owners(id).map(a=>button(a.source,"owner")).join("")||(nodes[id].group?"<p>Grouping function</p>":"<p>No allocation</p>")}`:"<b>Missing link</b>"}</div>`;
+    }).join("")}</div>
+    <details><summary>Link evidence · ${ids(p.anchor_ids)}</summary>
+    ${p.anchor_ids.map(i=>linkDetails(records.get(i))).join("")}
+    ${p.realization_ids.map(i=>relation(edges.find(e=>e.id===i))).join("")}
+    ${Object.values(p.steps).flatMap(owners).map(relation).join("")}</details>`;
+    return `<article class="line"><div class="row spread"><div class="row"><h3>${esc(r.id)}</h3>${tag(r.status)}</div>${tag(t.all_layers?"All four layers":"Incomplete path",!t.all_layers)}</div>
+    ${needs.map(n=>`<p><b>${esc(n.id)}</b> · ${esc(n.statement)} (${esc(n.status)})</p>`).join("")}
+    <h3>${esc(r.statement)}</h3>
+    <details><summary>Sources, assumptions and acceptance criteria</summary>
+    ${[...sourceIds].map(i=>{const s=records.get(i);return `<p><b>${esc(i)}</b> · ${esc(s.kind)} · ${esc(s.status)} · ${esc(s.locator)}</p><blockquote>${esc(s.excerpt)}</blockquote>`}).join("")}
+    ${[...assumptions].map(i=>{const a=records.get(i);return `<p>${esc(i)} · ${esc(a.status)} · ${esc(a.statement)} ${esc(a.resolution_question)}</p>`}).join("")}
+    ${jump("Verification",r.id,"Acceptance criteria · "+data.verification.requirements[r.id].replace("_"," "))}<ul>${r.acceptance_criteria.map(c=>`<li>${esc(c)}</li>`).join("")}</ul></details>
+    ${t.paths.map(path).join("")||empty("No explicit function anchor. Select a candidate after reviewing the evidence.")}</article>`;
+}
+function overview(){
+    const counts=Object.keys(layers).map(l=>{
+        const list=all.filter(n=>n.layer===l);
+        return [list.filter(n=>n.category==="function").length,list.filter(n=>n.category==="component").length,
+            edges.filter(r=>r.layer===l && r.type.endsWith("Exchange")).length];
+    });
+    const cards=Object.entries(layers).map(([l,title],i)=>`<div class="layer ${l}"><b>${l}</b><h3>${title}</h3>
+        ${[l==="OA"?"Activities":"Functions",l==="OA"?"Entities":"Components","Exchanges"].map((label,j)=>`
+        <button class="metric" data-layer="${l}" data-kind="${["function","component",""][j]}" data-page="${j===2?"Interfaces":"Structure"}">
+        <span class="row spread">${label}<strong>${counts[i][j]}</strong></span><span class="bar"><i style="width:${100*counts[i][j]/Math.max(1,...counts.map(c=>c[j]))}%"></i></span></button>`).join("")}</div>`).join("");
+    return `<section><div class="row spread"><h2>Architecture overview</h2><button class="mini" data-page="Review">${problems.length} structural gap${problems.length===1?"":"s"} →</button></div>
+        <p class="sub">Select a count to explore that layer. Bars compare the same category across layers.</p>
+        <div class="grid">${cards}</div>
+        <div class="summarylinks"><button data-page="Graph">Interactive trace graph →</button>${data.quality?`<button data-page="Quality">Health ${data.quality.score}/100 · Grade ${esc(data.quality.grade)} →</button>`:""}${data.codesign?`<button data-page="Co-design">Co-design · ${data.codesign.counts.error} err · ${data.codesign.summary.worst_slack_ms!=null?bfmt(data.codesign.summary.worst_slack_ms)+" ms slack":"margins"} →</button>`:""}<button data-page="Diff">${data.diff?"Semantic diff · "+(data.diff.summary.added_elements+data.diff.summary.removed_elements+data.diff.summary.modified_elements)+" Δ":"Compare snapshots →"}</button>${data.budgets?'<button data-page="Budgets">Engineering budgets →</button>':""}${data.variants?'<button data-page="Variants">Compare products →</button>':""}${Object.entries(catalog).map(([label,items])=>`<button data-page="${label}">${label} · ${Object.keys(items).length} ↗</button>`).join("")}
+        <button data-page="Verification">Test criteria · ${data.verification.criteria.length} ↗</button></div></section>
+        <section><div class="row spread"><h2>Stakeholder traceability</h2><button class="text" data-page="Traceability">View all traces →</button></div>
+        <p class="sub">${evidence.needs.length} need${evidence.needs.length===1?"":"s"} · ${data.traces.filter(t=>t.all_layers).length} of ${data.traces.length} active requirement${data.traces.length===1?"":"s"} with all four layers. Arrows point from realizing to realized functions.</p>
+        ${data.traces.length?trace(data.traces[0]):empty("No active requirements. Capture a need or review existing evidence.")}</section>`;
+}
+function linkDetails(l){
+    return `<p>${esc(l.id)} · ${esc(l.record_id)} · ${esc(l.status)} · ${esc(l.relation)} · ${nodes[l.model_id]?button(l.model_id):esc(l.model_id)}</p><p>${esc(l.rationale)}</p>`;
+}
+function relation(r){
+    return `<div class="line">${button(r.source)} ${realizationLabel(r)} ${r.name?esc(r.name)+" → ":""}${button(r.target)}
+       <code>${esc(r.type)} · ${esc(r.id)}</code>
+       ${r.source!==r.source_endpoint||r.target!==r.target_endpoint?`<code>${esc(r.source_endpoint)} → ${esc(r.target_endpoint)}</code>`:""}</div>`;
+}
+function inspect(id){
+    const n=nodes[id],traces=data.traces.filter(t=>t.paths.some(p=>Object.values(p.steps).some(i=>i===id||owners(i).some(a=>a.source===id))));
+    const related=edges.filter(r=>r.source===id||r.target===id);
+    const children=all.filter(v=>v.parent===id);
+    dialog.innerHTML=`<div class="row spread"><span class="key ${n.layer}">${n.layer} · ${esc(n.type)}${n.is_actor?" · Actor":""}</span><button class="mini" data-close>Close ×</button></div>
+      <h2>${esc(name(id))}</h2><code>${esc(id)}</code>${n.nature!=="UNSET"?tag(n.nature):""}
+      ${nodes[n.parent]?`<p>Parent · ${button(n.parent)}</p>`:""}
+      ${proposeButton(id)}
+      <h3>Candidate requirement paths</h3>
+      ${traces.map(t=>`<button class="text" data-page="Traceability" data-req="${esc(t.requirement_id)}">${esc(t.requirement_id)} · ${esc(records.get(t.requirement_id).statement)} →</button>`).join("")||empty("No requirement path through this element or its allocations.")}
+      ${evidence.links.filter(l=>l.model_id===id).map(linkDetails).join("")}
+      ${children.length?`<details><summary>${children.length} children</summary>${children.map(c=>`<p>${button(c.id)}</p>`).join("")}</details>`:""}
+      ${n.category==="function" && related.some(r=>[allocation,"FunctionalExchange"].includes(r.type))?`<p class="tag warn">Review allocation and exchange delegation before decomposition.</p>`:""}
+      <h3>Related viewpoints</h3>
+      ${Object.values(capabilities).filter(c=>c.involved.some(v=>v.id===id)).map(c=>`<p>${jump("Capabilities",c.id,c.name)}</p>`).join("")}
+      ${Object.values(scenarios).filter(s=>Object.values(s.roles).some(v=>v.element===id)).map(s=>`<p>${jump("Scenarios",s.id,s.name)}</p>`).join("")}
+      ${Object.values(machines).filter(m=>m.owner===id).map(m=>`<p>${jump("State machines",m.id,m.name)}</p>`).join("")}
+      <h3>Native relationships · ${related.length}</h3>${related.map(relation).join("")}`;
+    if(!dialog.open)dialog.showModal();
+    dialog.scrollTop=0;
+    dialog.querySelector("button").focus();
+}
+function exchangeLinks(e){
+    const links = [["Realizes",e.realizes],["Realized by",e.realized_by]].flatMap(([label,refs])=>
+        (refs||[]).map(ref=>{
+            const other=edges.find(x=>x.id===ref.exchange);
+            return `<div class="line"><small>${label} ${esc(other.layer)}</small>
+                <button class="mini" data-flow="${esc(other.id)}">${esc(other.name||other.id)}</button>
+                <code>${esc(ref.id)}</code></div>`;
+        }));
+    return links.length?`<details><summary>Exchange realizations (${links.length})</summary>${links.join("")}</details>`:"";
+}
+function results(){
+    const match=(...values)=>values.join(" ").toLowerCase().includes(query.toLowerCase());
+    let items;
+    if(page==="Realizations"){
+        items=data.model_paths.filter(p=>{
+            const ids=Object.values(p.steps);
+            return (!layer||p.steps[layer])&&(!kind||nodes[ids[0]].category===kind)&&
+                match(...ids,...ids.map(name),...p.realization_ids);
+        });
+        $("#results").innerHTML=`<p class="sub">${items.length} model path${items.length===1?"":"s"} · Arrows point to the realized element. Isolated elements are included. Requirement links are shown separately in Traceability.</p>`+
+            items.map(p=>`<div class="line"><div class="grid trace">${Object.keys(layers).map((l,i)=>{
+                const id=p.steps[l],next=p.steps[Object.keys(layers)[i+1]];
+                return `<div class="step ${l} ${!id||!next?"broken":""}"><small>${l} ${id?esc(nodes[id].type):""}</small>${id?button(id):"—"}</div>`;
+            }).join("")}</div>${p.realization_ids.length?`<details><summary>Native links · ${p.realization_ids.length}</summary>${p.realization_ids.map(id=>relation(edges.find(e=>e.id===id))).join("")}</details>`:""}</div>`).join("");
+    }else if(page==="Structure"){
+        items=all.filter(n=>(!layer||n.layer===layer)&&(!kind||kind===n.category||(kind==="actor"&&n.is_actor))&&match(n.name,n.id,n.type,n.nature,...owners(n.id).map(a=>name(a.source))));
+        $("#results").innerHTML=`<p class="sub">${items.length} elements · Select an element to inspect its parent, children and native relationships.</p><div class="list">${items.map(n=>`<button class="${n.layer}" data-id="${esc(n.id)}"><small>${n.layer} · ${esc(n.type)}${n.is_actor?" · Actor":""}</small>
+            ${esc(name(n.id))}<code>${esc(n.id)}</code><p>${owners(n.id).map(a=>esc(name(a.source))).join(", ")|| (n.nature!=="UNSET"?esc(n.nature):"")}</p></button>`).join("")}</div>`;
+    }else{
+        const deploy=page==="Deployment";
+        items=edges.filter(e=>(deploy?e.type==="PartDeploymentLink":e.type.endsWith("Exchange")||e.type==="PhysicalLink")&&(!kind||kind===e.type)&&(!layer||e.layer===layer)
+            &&match(e.id,e.name,e.source,e.target,e.source_endpoint,e.target_endpoint,name(e.source),name(e.target)));
+        $("#results").innerHTML=`<p class="sub">${items.length} ${deploy?"native part deployments · Deployed component → host":"interfaces · Exchanges and physical links"}</p>`+items.map(e=>`
+            <div class="flow line ${e.layer}">${button(e.source)}<div><small class="key">${e.layer} · ${esc(e.type)}</small><div class="arrow">${esc(e.name)|| (deploy?"Deployed on":"Unnamed interface")} ${e.type==="PhysicalLink"?"↔":"→"}</div>
+            <details><summary>Relationship IDs</summary><code>${esc(e.id)}</code><code>${esc(e.source_endpoint)} ${e.type==="PhysicalLink"?"↔":"→"} ${esc(e.target_endpoint)}</code></details>${exchangeLinks(e)}</div>${button(e.target)}</div>`).join("");
+    }
+    if(!items.length)$("#results").innerHTML+=empty("No matching elements or relationships in this scope.");
+}
+let deploymentMode=data.deployment?.inputs.modes?Object.keys(data.deployment.modes).find(m=>m!=="Everyday"):"";
+if(data.deployment)page="Deployment";
+function deploymentMap(){
+    const d=data.deployment;
+    if(!d)return "";
+    const path=d.modes[deploymentMode];
+    const cards=Object.entries(d.components).sort(([a],[b])=>name(a).localeCompare(name(b))).map(([cid,fns])=>{
+        const active=fns.some(i=>path.includes(i));
+        return `<article class="depCard ${active?'used':''}"><small>${active?'Audio path':'Other hosted behavior'}</small>
+        <h3>${button(cid)}</h3>${fns.map(i=>`<div class="row">${path.includes(i)?tag(path.indexOf(i)+1):""}${button(i)}</div>`).join("")}
+        <details><summary>Part deployment</summary>${relation(edges.find(e=>e.id===d.links[cid]))}</details></article>`;
+    }).join("");
+    const checks=d.capacity.checks;
+    const mode=d.inputs.modes[deploymentMode];
+    const dModel=d.model||budgetModel;
+    const dV2=Boolean(d.inputs&&d.inputs.fields);
+    const dFields=dV2?d.inputs.fields:d.inputs;
+    const hostSummary=Object.entries(dModel.product_fields||{}).map(([k,def])=>`${bfmt(dFields[k])}${def.unit?" "+esc(def.unit):""} ${esc(def.label.toLowerCase())}`).join(" · ");
+    const modeSummary=Object.entries(dModel.mode_fields||{}).filter(([k])=>k!==dModel.weight_field).map(([k,def])=>`${bfmt(mode[k])}${def.unit?" "+esc(def.unit):""} ${esc(def.label.toLowerCase())}`).join(" · ");
+    const wf=dModel.weight_field;
+    const weightSummary=wf?Object.entries(d.inputs.modes).map(([k,v])=>esc(k)+" "+bfmt(v[wf])+(dModel.mode_fields[wf]?.unit||"")).join(" / "):"";
+    const wmSummary=d.capacity.average_mw!=null?`Average power · ${bfmt(d.capacity.average_mw)} mW`:Object.entries(d.capacity.weighted_means||{}).map(([k,v])=>`Weighted ${esc(dModel.mode_fields[k]?.label||k)} · ${bfmt(v)}${dModel.mode_fields[k]?.unit?" "+esc(dModel.mode_fields[k].unit):""}`).join(" &nbsp; ");
+    return `<section><div class="row spread"><h2>Physical deployment</h2>${tag(d.decision_id+" · draft",true)}</div>
+    <p class="sub">${esc(d.choice)} · ${Object.keys(d.components).length} behavior components · ${Object.values(d.components).flat().length} allocated functions</p>
+    <div class="row" role="group" aria-label="Highlight operating mode">${Object.keys(d.modes).map(m=>`<button data-listen="${esc(m)}" aria-pressed="${m===deploymentMode}">${esc(m)}</button>`).join("")}</div>
+    <div class="depHost"><div class="row spread"><h3>Hardware node · ${button(d.host)}</h3><strong>${hostSummary||esc(d.choice)}</strong></div>
+    <div class="depGrid">${cards}</div></div>
+    <p class="sub">Numbers follow the selected mode. All placements stay fixed when you change modes. Select a component or function to inspect its native links.</p>
+    <div class="row">${tag(deploymentMode)} ${modeSummary}</div></section>
+    <section><div class="row spread"><h2>Host capacity</h2>${tag("Modeled · "+d.capacity.status+" limits",d.capacity.status!=="within")}</div>
+    <p class="sub">${esc(d.basis)} Peak demand covers all supported modes. Weighted metrics use the saved mix, independent of the highlighted path.</p>
+    <div class="scroll"><table class="family"><thead><tr><th>Resource</th><th>Estimate</th><th>Limit</th><th>Margin</th></tr></thead><tbody>
+    ${Object.entries(checks).map(([k,c])=>{const md=dModel.metrics?.[k];const lbl=md?fmtLabel(md):(metrics[k]||k);const isMax=md?md.direction==="max":k==="runtime_h";return `<tr><th scope="row">${esc(lbl)}</th><td>${bfmt(c.value)}</td><td>${isMax?"Min":"Max"} ${bfmt(c.limit)}</td><td>${tag(bfmt(c.margin),c.status!=="within")}</td></tr>`}).join("")}
+    </tbody></table></div>
+    <p>${hostSummary}${wmSummary?" &nbsp; "+wmSummary:""}${weightSummary?" &nbsp; Mode mix · "+weightSummary:""}</p>
+    </section>`;
+}
+document.addEventListener("click",e=>{
+    if(e.target.dataset.listen){
+        deploymentMode=e.target.dataset.listen;render();
+        $('[data-listen][aria-pressed=true]').focus({preventScroll:true});
+    }
+});
+function browse(){
+    const opts=(map,value)=>Object.entries(map).map(([k,v])=>`<option value="${k}" ${value===k?"selected":""}>${v}</option>`).join("");
+    const types=["Structure","Realizations"].includes(page)?{function:"Activities & functions",component:"Entities & components"}:{FunctionalExchange:"Functional exchanges",ComponentExchange:"Component exchanges",PhysicalLink:"Physical links"};
+    if(page==="Structure")types.actor="Actors only";
+    return `${page==="Deployment"?deploymentMap():""}<section><h2>${page==="Deployment"?"Native deployment links":page}</h2><div class="tools">
+        ${page!=="Deployment"?`<select aria-label="Layer" id="layer"><option value="">All layers</option>${opts(layers,layer)}</select><select aria-label="Type" id="kind"><option value="">All types</option>${opts(types,kind)}</select>`:""}
+        <input id="search" type="search" value="${esc(query)}" aria-label="Filter by name or UUID" placeholder="Filter by name or UUID"></div><div id="results"></div></section>`;
+}
+// Only a local review session can check proposals or preview them on isolated copies.
+const proposeButton=(id="",req="",gap="")=>data.workbench&&nodes[id]?.nature!=="NODE"?
+    `<button class="mini primary" data-propose="${esc(id)}" data-rid="${esc(req)}" data-gap="${esc(gap)}">Draft Proposal</button>`:"";
+function graphActions(sel){
+    const target=sel.modelId||"",req=sel.kind==="req"?sel.label:graphMode==="trace"?graphReq:"";
+    return `<div class="row">${target?`<button class="mini" data-id="${esc(target)}">Inspect element →</button>`:""}
+        ${target||req?proposeButton(target,req):""}<button class="mini" id="gClearSel">Clear highlight</button></div>`;
+}
+async function workbenchPost(path,payload){
+    const response=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-SEH-Session":data.workbench.token},body:JSON.stringify(payload)});
+    if(!response.headers.get("content-type")?.includes("application/json"))throw Error("Session unavailable. Reload Explorer.");
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error);
+    return result;
+}
+function openProposal(id,rid,gap){
+    const target=nodes[id],levels=Object.keys(layers),reqs=evidence.requirements.filter(r=>r.status!=="rejected");
+    const free=all.filter(n=>n.category==="function"&&!n.group&&!owners(n.id).length);
+    const unowned=free.includes(target);
+    const next=levels[levels.indexOf(target?.layer)+1];
+    const initial=target?.category==="function"&&!unowned&&!target.group&&next?next:target?.layer||"OA";
+    const heading=target?.name||rid||"Architecture review";
+    dialog.setAttribute("aria-label","Draft Proposal");
+    dialog.innerHTML=`<div class="row spread"><span class="eyebrow">Proposal workbench</span><button class="mini" data-close>Close ×</button></div>
+      <h2>${esc(heading)}</h2><code>${esc(id)}</code>${gap?`<p class="warn scope">${esc(gap)}</p>`:""}
+      <form id="proposalForm">
+      <label>Requirement<select name="requirement" required></select></label><p id="whyReq"></p>
+      <div class="rpgrid">
+        <label>Proposal<select name="action"><option value="refine">Propose a function</option>
+        <option value="allocate" ${unowned?"selected":""}>Assign an owner</option></select></label>
+        <label>Layer<select name="layer"></select></label>
+      </div>
+      <div id="scopeFields"></div>
+      <label>Proposed owner<select name="owner" required></select></label>
+      <label>Engineering rationale<textarea name="rationale" required maxlength="1600" rows="3" placeholder="Why this change? Include assumptions and trade-offs."></textarea></label>
+      <p class="sub">Check the proposal against the saved revision. This step records a draft and leaves the model unchanged.</p>
+      <button class="primary" type="submit" id="checkProposal">Check proposal</button>
+      </form><div id="proposalOutput" role="status"></div>`;
+    dialog.onclose=()=>{dialog.setAttribute("aria-label","Element details");dialog.onclose=null};
+    if(!dialog.open)dialog.showModal();
+    dialog.scrollTop=0;
+    const form=$("#proposalForm"),out=$("#proposalOutput"),f=form.elements;
+    const fill=(control,items,selected,placeholder)=>{
+        control.replaceChildren(new Option(items.length?placeholder:"No eligible options",""));
+        for(const n of items)control.add(new Option(n.name||n.id,n.id));
+        if(items.some(n=>n.id===selected))control.value=selected;
+    };
+    fill(f.requirement,reqs,rid,"Choose a requirement");
+    fill(f.layer,levels.map(l=>({id:l,name:l+" · "+layers[l]})),initial,"Choose a layer");
+    f.layer.options[0].disabled=true;
+    function scope(){
+        const l=f.layer.value,prior=levels[levels.indexOf(l)-1],alloc=f.action.value==="allocate";
+        const here=all.filter(n=>n.layer===l);
+        const owner=f.owner.value;
+        const group=f.parent?.value,fn=f.function?.value,prev=f.realizes?.value,label=f.namedItem("name")?.value||"";
+        const field=(k,title)=>`<label>${title}<select name="${k}" required></select></label>`;
+        const title=l==="OA"?"activity":"function";
+        $("#scopeFields").innerHTML=alloc?field("function","Unallocated "+title):
+            field("parent","Parent "+title)+`<label>Proposed ${title} name<input name="name" required maxlength="160" autocomplete="off"></label>`+
+            (prior?field("realizes","Realizes · "+prior+" requirement anchor"):"");
+        $("#whyReq").textContent=records.get(f.requirement.value)?.statement||"Select the requirement that justifies this change.";
+        fill(f.owner,here.filter(n=>n.category==="component"&&(l!=="PA"||n.nature==="BEHAVIOR")),owner||id,"Choose an owner");
+        if(alloc)fill(f.function,free.filter(n=>n.layer===l),fn||id,"Choose an unallocated "+title);
+        else{
+            const parents=here.filter(n=>n.category==="function"&&(n.group||!nodes[n.parent])&&!owners(n.id).length);
+            fill(f.parent,parents,group||(target?.group?id:parents.length===1?parents[0].id:""),"Choose a parent");
+            f.namedItem("name").value=label;
+            if(prior){
+                const anchors=new Set(evidence.links.filter(link=>link.record_id===f.requirement.value&&link.status!=="rejected"&&
+                    ["candidate_target","allocated_to","satisfied_by"].includes(link.relation)).map(link=>link.model_id));
+                fill(f.realizes,all.filter(n=>n.category==="function"&&n.layer===prior&&anchors.has(n.id)),prev||id,"Choose an explicit anchor");
+            }
+        }
+        const missing=[...form.querySelectorAll("select")].filter(el=>el.options.length===1);
+        $("#checkProposal").disabled=!!missing.length;
+        if(missing.length)out.textContent=!reqs.length?"Load active requirements with --records.":f.realizes?.options.length===1?
+            "Select a requirement with an explicit "+prior+" anchor, or review the evidence first.":"Choose a layer and proposal with eligible endpoints.";
+    }
+    form.oninput=()=>{out.replaceChildren()};
+    form.onchange=e=>{if(["requirement","action","layer"].includes(e.target.name))scope()};
+    scope();
+    form.onsubmit=async event=>{
+        event.preventDefault();
+        const request=Object.fromEntries(new FormData(form));
+        delete request.layer;
+        if(request.action==="refine")request.realizes||="";
+        request.base=data.model_digest;request.evidence=data.evidence_digest;
+        const controls=[...form.querySelectorAll("input,select,textarea,button")];
+        const disable=value=>controls.forEach(c=>c.disabled=value);
+        disable(true);out.textContent="Checking references and recording the draft…";
+        try{
+            const result=await workbenchPost("/draft",request);
+            const p=result.proposal;
+            out.innerHTML=`<div class="scope">${tag("Draft checked")} <code>${esc(p.id)}</code>
+            <h3>Proposed changes</h3>
+            ${p.operations.map(o=>`<p>${esc(o.action.replaceAll("_"," "))} · ${esc(o.action==="allocate_function"?(o.function_id.startsWith("@")?p.operations[0].name:name(o.function_id))+" → "+name(o.component_id):o.name||name(o.realized_id))}</p>`).join("")}
+            <details><summary>${p.affected_ids.length} affected IDs · ${result.links.length} proposed links</summary>
+            ${p.affected_ids.map(uid=>`<p>${esc(name(uid))}<code>${esc(uid)}</code></p>`).join("")}
+            <code class="cmdbox">${esc(JSON.stringify(result.links,null,2))}</code></details>
+            <details><summary>Frozen proposal JSON</summary><code class="cmdbox">${esc(JSON.stringify(p,null,2))}</code></details>
+            <code>runs/${esc(result.plan)}/inputs/</code>
+            <p>Preview saves a separate copy and checkpoint. Capella and the source revision remain unchanged.</p>
+            <button class="primary" id="previewProposal">Run Local Preview</button><div id="previewResult"></div></div>`;
+            out.scrollIntoView({block:"nearest"});
+            const btn=out.querySelector("#previewProposal"),box=out.querySelector("#previewResult");
+            btn.onclick=async()=>{
+                disable(true);btn.disabled=true;btn.hidden=true;box.textContent="Checking revisions, applying on a copy and reloading…";
+                try{
+                    const preview=await workbenchPost("/preview",{plan:result.plan}),s=preview.diff.summary;
+                    box.innerHTML=`<h3>Preview reloaded</h3><p>Added elements · ${s.added_elements} &nbsp; Added relationships · ${s.added_relations}</p>
+                    <p>Findings cleared · ${preview.resolved.length} &nbsp; Introduced · ${preview.introduced.length}</p>
+                    ${["resolved","introduced"].map(k=>preview[k].map(g=>`<p>${k==="resolved"?"Cleared":"New"} · ${esc(g.text)} ${esc(name(g.model_id)||"")}</p>`).join("")).join("")}
+                    ${preview.issues.length||preview.unresolved.length?`<code>${esc(JSON.stringify([preview.issues,preview.unresolved]))}</code>`:""}
+                    <code>work/${esc(preview.run)}/project</code><code>runs/${esc(preview.run)}/explanation.md</code>
+                    <p>Native validation · ${esc(preview.native.replaceAll("_"," "))} · Human review · ${esc(preview.review)}</p>
+                    <button class="primary mini">View semantic diff →</button>`;
+                    box.querySelector("button").onclick=()=>{customDiff=preview.diff;diffLayer=diffKind=diffQuery="";dialog.close();page="Diff";render();window.scrollTo(0,0)};
+                }catch(err){box.textContent=err.message+" Check the proposal again before retrying."}
+                finally{disable(false);box.scrollIntoView({block:"nearest"})}
+            };
+        }catch(err){out.textContent=err.message}
+        finally{disable(false)}
+    };
+}
+
+function review(){
+    return `<section id="gaps"><h2>Structural gaps · ${problems.length}</h2><p class="sub">Checks cover evidence, candidate branches, ${data.workbench?"unassigned leaf functions across the model":"allocations on traced paths"} and unresolved model references.</p>
+      ${problems.map(g=>`<div class="line">${tag(g.id,true)} ${esc(g.text)} ${g.model_id?button(g.model_id):""} ${Object.values(g.steps||{}).map(i=>button(i)).join(" · ")} ${proposeButton(g.model_id||Object.keys(layers).map(l=>g.steps?.[l]).filter(Boolean).at(-1)||"",g.id,g.text)}</div>`).join("")||empty("No structural gaps detected in this scope.")}
+      </section><section><h2>Engineering review</h2>
+      ${[...evidence.assumptions,...evidence.decisions].map(r=>`<div class="line">${tag(r.status)} <b>${esc(r.id)}</b> · ${esc(r.statement||r.question)}<p>${esc(r.resolution_question||r.rationale)}</p>
+      ${(r.alternatives||[]).map(a=>`<p>${a===r.selected_alternative?"Selected · ":"Alternative · "}${esc(a)}</p>`).join("")}<p>Sources · ${ids(r.source_ids)}</p><div class="row">${evidence.links.filter(l=>l.record_id===r.id&&nodes[l.model_id]).map(l=>button(l.model_id)).join(" ")}</div></div>`).join("")||empty("No assumptions or decisions recorded.")}
+      </section><section><h2>Evidence register</h2>${[...records.values()].map(r=>`<details><summary>${esc(r.id)} · ${esc(r.status)} · ${esc(r.statement||r.question||r.excerpt||r.relation)}</summary><code>${esc(JSON.stringify(r))}</code></details>`).join("")}</section>`;
+}
+function traces(){
+    return `<section><div class="row spread"><h2>Requirement paths</h2><select id="req" aria-label="Requirement"><option value="">All active requirements</option>
+      ${data.traces.map(t=>`<option ${selected===t.requirement_id?"selected":""}>${esc(t.requirement_id)}</option>`).join("")}</select></div>
+      <p class="sub">Each arrow is a native realization pointing to the earlier layer. A path describes candidate design coverage. Satisfaction still needs verification.</p>
+      ${data.traces.filter(t=>!selected||t.requirement_id===selected).map(trace).join("")||empty("No active requirements. See Review for the full evidence register.")}</section>`;
+}
+const family=data.variants;
+if(family)pages.splice(1,0,"Variants");
+const study=data.budgets;
+const studyProducts=family?family.products:(study?Object.keys(study.inputs.products).map(id=>({id,configuration_digest:study.products[id]?.configuration_digest||"",providers:[],default:Object.keys(study.inputs.products[id].modes)[0]||"",modes:study.inputs.products[id].modes,exchanges:[],excluded:[],traces:[],criteria:[]})):[]);
+let currentProduct=studyProducts[0], currentMode=currentProduct?.default;
+const HEARING_AID_V1_MODEL={
+    name:"hearing_aid_v1",
+    weight_field:"share_pct",
+    weight_total:100,
+    product_fields:{
+        usable_mwh:{label:"Usable energy",unit:"mWh",positive:true},
+        resident_kib:{label:"Resident RAM",unit:"KiB",positive:false}
+    },
+    mode_fields:{
+        share_pct:{label:"Listening",unit:"%",positive:false,required:true},
+        compute_mmac_s:{label:"Compute",unit:"MMAC/s",positive:false,required:false},
+        scratch_kib:{label:"Scratch",unit:"KiB",positive:false,required:false},
+        latency_ms:{label:"Latency",unit:"ms",positive:false,required:false},
+        power_mw:{label:"Power",unit:"mW",positive:true,required:false}
+    },
+    metrics:{
+        compute_mmac_s:{label:"Compute",unit:"MMAC/s",direction:"min",positive_limit:true,formula:{kind:"mode_max",mode_field:"compute_mmac_s"}},
+        ram_kib:{label:"RAM",unit:"KiB",direction:"min",positive_limit:true,formula:{kind:"product_plus_mode_max",product_field:"resident_kib",mode_field:"scratch_kib"}},
+        latency_ms:{label:"Latency",unit:"ms",direction:"min",positive_limit:true,formula:{kind:"mode_max",mode_field:"latency_ms"}},
+        power_mw:{label:"Power",unit:"mW",direction:"min",positive_limit:true,formula:{kind:"mode_max",mode_field:"power_mw"}},
+        runtime_h:{label:"Runtime",unit:"h",direction:"max",positive_limit:true,formula:{kind:"ratio_product_to_weighted_mean",product_field:"usable_mwh",mode_field:"power_mw"}}
+    }
+};
+const fmtLabel=def=>def?(def.unit?`${def.label} · ${def.unit}`:def.label):"";
+const budgetModel=study?.model||HEARING_AID_V1_MODEL;
+const isV2Budget=study?.inputs?.schema_version===2;
+const metrics=Object.fromEntries(Object.entries(budgetModel.metrics).map(([k,d])=>[k,fmtLabel(d)]));
+const workload=Object.fromEntries(Object.entries(budgetModel.mode_fields).map(([k,d])=>[k,fmtLabel(d)]));
+const productFieldDefs=budgetModel.product_fields||{};
+let draftStudy=study?structuredClone(study.inputs):null;
+if(study){pages.splice(family?2:1,0,"Budgets");if(family)page="Budgets";}
+const bfmt=x=>x==null?"Unknown":String(Number(x.toFixed(2)));
+function evalFormula(formula,fields,modes,wf,wt,wmeans){
+    const k=formula.kind;
+    const aggMax=f=>modes.some(m=>m[f]==null)?null:Math.max(...modes.map(m=>m[f]));
+    const aggMin=f=>modes.some(m=>m[f]==null)?null:Math.min(...modes.map(m=>m[f]));
+    const aggSum=f=>modes.some(m=>m[f]==null)?null:modes.reduce((a,m)=>a+m[f],0);
+    const wmean=f=>{
+        if(f in wmeans)return wmeans[f];
+        const active=modes.filter(m=>m[wf]);
+        const val=(!active.length||active.some(m=>m[f]==null))?null:active.reduce((a,m)=>a+m[f]*m[wf]/wt,0);
+        wmeans[f]=val;return val;
+    };
+    if(k==="mode_max")return aggMax(formula.mode_field);
+    if(k==="mode_min")return aggMin(formula.mode_field);
+    if(k==="mode_sum")return aggSum(formula.mode_field);
+    if(k==="mode_weighted_mean")return wf?wmean(formula.mode_field):null;
+    if(k==="product_field")return fields[formula.product_field]??null;
+    if(k==="product_plus_mode_max"){const b=fields[formula.product_field],p=aggMax(formula.mode_field);return b==null||p==null?null:b+p;}
+    if(k==="ratio_product_to_weighted_mean"){const n=fields[formula.product_field],d=wf?wmean(formula.mode_field):null;return !d||n==null?null:n/d;}
+    if(k==="ratio_product_to_mode_max"){const n=fields[formula.product_field],d=aggMax(formula.mode_field);return !d||n==null?null:n/d;}
+    return null;
+}
+function forecast(s){
+    const modes=Object.values(s.modes);
+    const fields=isV2Budget?(s.fields||{}):s;
+    const wf=budgetModel.weight_field,wt=Number(budgetModel.weight_total??100);
+    const wmeans={};
+    const values={};
+    for(const [k,mdef] of Object.entries(budgetModel.metrics)){
+        values[k]=evalFormula(mdef.formula,fields,modes,wf,wt,wmeans);
+    }
+    const cells=Object.entries(budgetModel.metrics).map(([k,mdef])=>{
+        const v=values[k],l=s.limits[k],isMax=mdef.direction==="max";
+        const unknown=v==null||l==null,margin=unknown?null:isMax?v-l:l-v;
+        const over=!unknown&&margin< -1e-12*Math.max(Math.abs(l),Math.abs(v),1);
+        const caption=unknown?"Unknown":over?bfmt(-margin)+(isMax?" short":" excess"):bfmt(margin)+" spare";
+        const pct=unknown||!l?0:Math.min(100,Math.max(0,100*v/l));
+        return `<td class="${over?'miss':''}"><b>${bfmt(v)}</b> / ${bfmt(l)}<div class="bbar"><i style="width:${pct}%"></i></div>${tag(caption,over||unknown)}</td>`;
+    });
+    let subtitle="";
+    if(!isV2Budget){
+        subtitle=`${bfmt(wmeans.power_mw??null)} mW average`;
+    }else{
+        const wmKeys=Object.keys(wmeans);
+        if(wmKeys.length){
+            const mk=wmKeys[0],md=budgetModel.mode_fields[mk]||{label:mk,unit:""};
+            subtitle=`${bfmt(wmeans[mk])}${md.unit?" "+md.unit:""} avg ${md.label.toLowerCase()}`;
+        }else{
+            const pk=Object.keys(productFieldDefs)[0];
+            if(pk){const pd=productFieldDefs[pk];subtitle=`${bfmt(fields[pk])}${pd.unit?" "+pd.unit:""} ${pd.label.toLowerCase()}`;}
+        }
+    }
+    return {cells:cells.join(""),subtitle};
+}
+function comparison(){
+    return studyProducts.map(p=>{
+        const row=forecast(draftStudy.products[p.id]);
+        return `<tr class="${p===currentProduct?'chosen':''}"><th scope="row"><button data-product="${esc(p.id)}" aria-pressed="${p===currentProduct}">${esc(p.id)}</button>${row.subtitle?`<br><small>${esc(row.subtitle)}</small>`:""}</th>${row.cells}</tr>`;
+    }).join("");
+}
+const trade=data.trade;
+const isV2Trade=trade?.inputs?.schema_version===2;
+const tcriteria=trade?(isV2Trade?trade.inputs.score_criteria:{
+    cost:{label:"Unit cost",unit:"",direction:"min",bounds:trade.inputs.bounds.cost},
+    runtime_h:{label:"Runtime",unit:"h",direction:"max",bounds:trade.inputs.bounds.runtime_h},
+    ram_kib:{label:"RAM use",unit:"KiB",direction:"min",bounds:trade.inputs.bounds.ram_kib},
+    latency_ms:{label:"Latency",unit:"ms",direction:"min",bounds:trade.inputs.bounds.latency_ms},
+    providers:{label:"Provider count",unit:"",direction:"max",bounds:trade.inputs.bounds.providers}
+}):{};
+const tfields=Object.fromEntries(Object.entries(tcriteria).map(([k,d])=>[k,d.label||k]));
+let tprofile=trade?Object.keys(trade.profiles)[0]:"",tprefs;
+if(trade){pages.splice(1,0,"Trade study");if(family)page="Trade study";tprefs=structuredClone(trade.inputs.profiles[tprofile])}
+const getReqProviders=p=>isV2Trade?(p.required_providers||[]):(p.required||[]);
+const setReqProviders=(p,arr)=>{if(isV2Trade)p.required_providers=arr;else p.required=arr;};
+function describeInputsJS(inp){
+    const fields=inp.fields||inp;
+    const parts=[];
+    for(const [k,def] of Object.entries(productFieldDefs)){
+        if(k in fields)parts.push(`${bfmt(fields[k])}${def.unit?" "+def.unit:""} ${def.label.toLowerCase()}`);
+    }
+    for(const [k,mdef] of Object.entries(budgetModel.metrics)){
+        if(inp.limits&&k in inp.limits)parts.push(`${bfmt(inp.limits[k])}${mdef.unit?" "+mdef.unit:""} ${mdef.label} limit`);
+    }
+    return parts.slice(0,4).join(" · ");
+}
+let choiceId="",decisionReason="";
+function selectionInfo(id){
+    const row=trade.candidates.find(c=>c.id===id);
+    const product=studyProducts.find(p=>p.id===row.product);
+    if(!family)return {row,product,components:[],parent:null,requirements:[]};
+    const components=row.providers.map(k=>family.providers[k].component);
+    const parents=[...new Set(components.map(i=>nodes[i].parent))];
+    const parent=parents.length===1&&nodes[parents[0]]?.category==="component"?parents[0]:null;
+    const active=new Set(Object.values(product.modes).flat());
+    const requirements=product.traces.filter(t=>t.paths.some(p=>active.has(p.steps.PA))).map(t=>t.requirement_id);
+    return {row,product,components,parent,requirements};
+}
+function impactPreview(id){
+    const {row,product,components,parent,requirements}=selectionInfo(id);
+    const marginTable=`<div class="scroll"><table class="family"><thead><tr><th>Modeled margin</th>${Object.keys(metrics).map(k=>`<th>${esc(metrics[k])}</th>`).join("")}</tr></thead>
+    <tbody><tr><th>Available</th>${Object.keys(metrics).map(k=>`<td>${bfmt(row.budget.checks[k]?.margin)}</td>`).join("")}</tr></tbody></table></div>`;
+    if(!family)return `<p class="line">Standalone parametric candidate <b>${esc(row.id)}</b> (${esc(describeInputsJS(row.inputs))}).</p>${marginTable}`;
+    if(!parent)return empty("Selected providers need one common physical parent for this proposal.");
+    return `<p class="line">Propose one physical node under ${button(parent)} (${esc(describeInputsJS(row.inputs))}). Deployment remains open.</p>
+    <div class="row">Provider components ${components.map(i=>button(i)).join(" ")}</div>
+    <div class="row">Requirements ${requirements.map(k=>jump("Verification",k,k)).join(" ")}</div>
+    <p class="sub">${product.exchanges.length} retained exchanges · ${product.criteria.filter(c=>requirements.includes(c.requirement_id)).length} planned checks · ${product.excluded.length} elements outside this configuration. Shared family elements stay intact.</p>
+    ${marginTable}`;
+}
+function decisionForm(ranked){
+    const id=ranked.some(r=>r.c.id===choiceId)?choiceId:"";
+    return `<section><div class="row spread"><h2>Architecture decision</h2>${tag("Draft only",true)}</div>
+    <p class="sub">Choose any eligible option and explain the trade-off. SEH will check eligibility again before generating a proposal.</p>
+    <form id="decisionForm"><label>Preferred configuration
+    <select required id="decisionChoice"><option value="">Select a configuration</option>
+    ${ranked.map(({c,points})=>`<option value="${esc(c.id)}" ${id===c.id?"selected":""}>${esc(c.id)} · ${bfmt(points)} points</option>`).join("")}</select></label>
+    <div id="impactPreview">${id?impactPreview(id):""}</div>
+    <label>Rationale<textarea id="decisionReason" rows="3" required maxlength="3000" placeholder="Explain the selection, rejected alternatives and remaining risks.">${esc(id?decisionReason:"")}</textarea></label>
+    <div class="row"><button type="submit">Download draft decision</button><span role="status" id="decisionStatus"></span></div>
+    <p class="sub">Use the downloaded JSON with seh plan-decision. Exporting a draft does not approve a design or change Capella.</p></form></section>`;
+}
+document.addEventListener("input",({target:t})=>{
+    if(t.id==="decisionChoice"){
+        choiceId=t.value;decisionReason="";$("#decisionReason").value="";
+        $("#impactPreview").innerHTML=choiceId?impactPreview(choiceId):"";
+        $("#decisionStatus").textContent="";
+    }
+    if(t.id==="decisionReason")decisionReason=t.value;
+});
+document.addEventListener("submit",event=>{
+    if(event.target.id!=="decisionForm")return;
+    event.preventDefault();
+    const id=$("#decisionChoice").value, rationale=$("#decisionReason").value.trim();
+    if(!id||!rationale){$("#decisionStatus").textContent="Choose a design and enter a rationale.";return}
+    const {row,parent}=selectionInfo(id);
+    if(family&&!parent){$("#decisionStatus").textContent="No common physical parent.";return}
+    const request={schema_version:1,study_digest:trade.study_digest,profile:tprofile,preferences:tprefs,
+        alternative:id,rationale,parent_id:parent,configuration_digest:row.configuration_digest};
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(request,null,2)],{type:"application/json"}));
+    a.download="decision-draft.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    $("#decisionStatus").textContent="Draft exported for proposal planning.";
+});
+function tradeView(){
+    const spec=trade.inputs;
+    const reqs=getReqProviders(tprefs);
+    let mixNote="Uses the configured mode mix for each product.";
+    if(!isV2Trade&&spec.enhanced_pct!=null){
+        mixNote=`${esc(spec.enhanced_pct)}% default enhancement · ${bfmt(100-spec.enhanced_pct)}% Everyday for every product.`;
+    }else if(isV2Trade&&spec.mode_mix){
+        mixNote="Fixed trade mode mix: "+Object.entries(spec.mode_mix).map(([k,v])=>`${esc(k)} ${esc(v)}`).join(" · ")+".";
+    }
+    let constraintControls="";
+    if(!isV2Trade){
+        constraintControls=`<label>Cost ceiling <input type="number" id="tcap" min="0" max="10000000000" step="any" value="${tprefs.cost_cap??''}" placeholder="No ceiling"></label>`;
+    }else{
+        const ceilKeys=[...new Set([...Object.keys(tprefs.ceilings||{}),...Object.entries(tcriteria).filter(([,d])=>d.direction==="min").map(([k])=>k)])];
+        const floorKeys=[...new Set([...Object.keys(tprefs.floors||{}),...Object.entries(tcriteria).filter(([,d])=>d.direction==="max").map(([k])=>k)])];
+        constraintControls=ceilKeys.map(k=>`<label>Max ${esc(tfields[k])} <input type="number" data-ceiling="${esc(k)}" min="0" max="10000000000" step="any" value="${tprefs.ceilings?.[k]??''}" placeholder="No ceiling"></label>`).join("")
+            +floorKeys.map(k=>`<label>Min ${esc(tfields[k])} <input type="number" data-floor="${esc(k)}" min="0" max="10000000000" step="any" value="${tprefs.floors?.[k]??''}" placeholder="No floor"></label>`).join("");
+    }
+    return `<section><div class="row spread"><h2>Design trade study</h2>${tag(isV2Trade?"Draft · parametric v2":"Draft · synthetic inputs",true)}</div>
+    <p class="sub">${esc(spec.basis)}</p>
+    <div class="row">${Object.keys(spec.profiles).map(k=>`<button data-priority="${esc(k)}" aria-pressed="${k===tprofile}">${esc(k)}</button>`).join("")}</div>
+    <p class="sub">${mixNote} The comparison uses the saved budget inputs. Local edits on the Budgets page are separate.</p>
+    <div class="tweights">${Object.entries(tfields).map(([k,title])=>`<label>${esc(title)} <output id="wt-${esc(k)}">${tprefs.weights[k]}</output><input type="range" min="0" max="100" step="1" value="${tprefs.weights[k]}" data-weight="${esc(k)}"></label>`).join("")}</div>
+    <div class="row">${Object.keys(family?.providers||{}).length?`<b>Require</b>${Object.keys(family.providers).map(k=>`<label><input type="checkbox" data-required="${esc(k)}" ${reqs.includes(k)?"checked":""}> ${esc(k)}</label>`).join("")}`:""}
+    ${constraintControls}
+    <button id="tradeDownload">Download preferences</button></div></section>
+    <div id="tradeResult">${tradeResult()}</div>`;
+}
+function tradeResult(){
+    const total=Object.values(tprefs.weights).reduce((s,v)=>s+v,0);
+    const badCap=!isV2Trade&&(tprefs.cost_cap<0||tprefs.cost_cap>1e10);
+    const badBounds=isV2Trade&&[...Object.values(tprefs.ceilings||{}),...Object.values(tprefs.floors||{})].some(v=>v!=null&&(v<0||v>1e10));
+    if(!total||badCap||badBounds)return '<section role="status">Choose at least one positive weight and valid constraint limits.</section>';
+    const reqs=getReqProviders(tprefs);
+    const ranked=[],out=[];
+    for(const c of trade.candidates){
+        const reasons=[...c.issues];
+        if(reqs.some(k=>!c.providers.includes(k)))reasons.push("missing required provider");
+        if(!isV2Trade){
+            if(tprefs.cost_cap!=null&&c.values.cost!=null&&c.values.cost>tprefs.cost_cap)reasons.push("above cost ceiling");
+        }else{
+            for(const [k,cap] of Object.entries(tprefs.ceilings||{})){
+                if(cap!=null&&c.values[k]!=null&&c.values[k]>cap)reasons.push(`above ${k} ceiling`);
+            }
+            for(const [k,flr] of Object.entries(tprefs.floors||{})){
+                if(flr!=null&&c.values[k]!=null&&c.values[k]<flr)reasons.push(`below ${k} floor`);
+            }
+        }
+        if(reasons.length){out.push([c,reasons]);continue}
+        const points=Object.keys(tfields).reduce((s,k)=>s+(c.scores[k]??0)*tprefs.weights[k]/total,0);
+        ranked.push({c,points});
+    }
+    ranked.sort((a,b)=>b.points-a.points||a.c.id.localeCompare(b.c.id));
+    const leads=ranked.filter(r=>Math.abs(r.points-ranked[0].points)<1e-9);
+    const first=leads[0]?.c;
+    const summary=leads.length?leads.map(r=>esc(r.c.id)).join(" · "):"No eligible design";
+    const bars=ranked.map(({c,points})=>`<tr><th scope="row">${esc(c.id)}<div class="bbar"><i style="width:${points}%"></i></div></th>
+    <td><b>${bfmt(points)}</b></td>${Object.keys(tfields).map(k=>`<td>${bfmt(c.values[k])}</td>`).join("")}</tr>`).join("");
+    const critHeaders=Object.entries(tcriteria).map(([k,d])=>`<th>${esc(d.unit?`${d.label||k} (${d.unit})`:(d.label||k))}</th>`).join("");
+    const exclMetrics=c=>Object.entries(tcriteria).slice(0,4).map(([k,d])=>`${esc(d.label||k)} ${bfmt(c.values[k])}${d.unit?" "+esc(d.unit):""}`).join(" · ");
+    return `<section><div role="status" class="tradelead"><small>${leads.length>1?"TIED LEADERS":"RECOMMENDATION"} · ${ranked.length} OF ${trade.candidates.length} ELIGIBLE</small><h2>${summary}</h2>
+    ${first?`<p>${bfmt(leads[0].points)} / 100 points · ${esc(first.default)} default · ${esc(describeInputsJS(first.inputs))}</p>`:"<p>Review the exclusions below before changing constraints.</p>"}</div>
+    ${first?`<div class="scroll"><table class="family"><thead><tr><th>Configuration</th><th>Score</th>${critHeaders}</tr></thead><tbody>${bars}</tbody></table></div>
+    <h3>Score breakdown · ${esc(first.product)}</h3><div class="tweights">${Object.entries(tfields).map(([k,l])=>`<div>${esc(l)}<br><b>${bfmt((first.scores[k]??0)*tprefs.weights[k]/total)} pts</b><br><small>${bfmt(tprefs.weights[k]*100/total)}% weight</small></div>`).join("")}</div>`:""}
+    <details class="line" ${!first?"open":""}><summary>Excluded designs · ${out.length}</summary>
+    ${out.map(([c,reasons])=>`<p class="line"><b>${esc(c.id)}</b> · ${ids(reasons)} · ${exclMetrics(c)}</p>`).join("")}</details>
+    <details class="line"><summary>Scoring assumptions and fixed ranges</summary><p>${esc(trade.method)}</p><p>Scores are capped at 0 and 100. Weights are normalized. Physical compatibility and unmodeled qualities still require engineering review.</p>
+    ${Object.entries(tcriteria).map(([k,d])=>`<p>${esc(d.label||k)} (${d.direction==="max"?"higher is better":"lower is better"}) · ${d.bounds.map(bfmt).join(" to ")}${d.unit?" "+esc(d.unit):""}</p>`).join("")}
+    </details></section>${first?decisionForm(ranked):""}`;
+}
+document.addEventListener("input",({target:t})=>{
+    if(t.dataset.weight){tprefs.weights[t.dataset.weight]=+t.value;$("#wt-"+t.dataset.weight).textContent=t.value}
+    else if(t.dataset.required)setReqProviders(tprefs,[...document.querySelectorAll("[data-required]:checked")].map(n=>n.dataset.required));
+    else if(t.id==="tcap")tprefs.cost_cap=t.value===""?null:+t.value;
+    else if(t.dataset.ceiling){tprefs.ceilings=tprefs.ceilings||{};tprefs.ceilings[t.dataset.ceiling]=t.value===""?null:+t.value;}
+    else if(t.dataset.floor){tprefs.floors=tprefs.floors||{};tprefs.floors[t.dataset.floor]=t.value===""?null:+t.value;}
+    else return;
+    const valid=[...document.querySelectorAll("#tcap,[data-ceiling],[data-floor]")].every(n=>n.validity.valid);
+    $("#tradeDownload").disabled=!valid||!Object.values(tprefs.weights).some(Boolean);
+    $("#tradeResult").innerHTML=valid?tradeResult():"<section>Enter valid constraint limits.</section>";
+});
+document.addEventListener("click",({target:t})=>{
+    if(t.dataset.priority){
+        choiceId="";decisionReason="";tprofile=t.dataset.priority;tprefs=structuredClone(trade.inputs.profiles[tprofile]);render();
+        $('[data-priority][aria-pressed=true]').focus({preventScroll:true});
+    }
+    if(t.id==="tradeDownload"){
+        const copy=structuredClone(trade.inputs);
+        copy.profiles[tprofile]=tprefs;
+        copy.basis="Edited draft preferences. "+copy.basis;
+        const a=document.createElement("a");
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(copy,null,2)],{type:"application/json"}));
+        a.download="trade-preferences.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    }
+});
+function budgetView(){
+    const p=currentProduct,s=draftStudy.products[p.id];
+    const baseObj=isV2Budget?(s.fields||{}):s;
+    const wf=budgetModel.weight_field,wt=Number(budgetModel.weight_total??100);
+    const wfDef=wf?budgetModel.mode_fields[wf]:null;
+    const field=(obj,k,group,label)=>`<input type="number" data-group="${esc(group)}" data-key="${esc(k)}" min="0" max="1000000000000" step="any" value="${obj[k]??''}" placeholder="Unknown" aria-label="${esc(label)}">`;
+    const dirNote=Object.values(budgetModel.metrics).filter(m=>m.direction==="max").map(m=>m.label).join(", ");
+    const weightNote=wf?` Mode weights (${wfDef?.label||wf}) must total ${bfmt(wt)}${wfDef?.unit||""}.`:"";
+    return `<section><div class="row spread"><h2>Engineering budgets</h2>${tag(isV2Budget?`Parametric · ${budgetModel.name}`:"Scenario · unverified",true)}</div>
+    <p class="sub">${esc(study.inputs.basis)}</p><p>Each cell shows the estimate / limit.${dirNote?` Higher-is-better targets: ${esc(dirNote)}.`:""} Select a product to adjust its assumptions.</p>
+    <div class="scroll"><table class="family budgets"><thead><tr><th>Product</th>${Object.values(metrics).map(x=>`<th>${esc(x)}</th>`).join("")}</tr></thead>
+    <tbody id="bcompare">${comparison()}</tbody></table></div></section>
+    <section><div class="row spread"><h2>${esc(p.id)} · scenario inputs</h2><div class="row"><button data-reset-study>Reset product</button><button id="bdownload" data-save-study>Download study</button></div></div>
+    <p class="sub" id="bnotice" role="status">Edit assumptions below. Leave an unknown quantity blank.${esc(weightNote)}</p>
+    <form id="bform">${Object.keys(productFieldDefs).length?`<div class="row">${Object.entries(productFieldDefs).map(([k,def])=>`<label>${esc(fmtLabel(def))} ${field(baseObj,k,"base",fmtLabel(def))}</label>`).join("")}</div>`:""}
+    <div class="scroll"><table class="family"><thead><tr><th>Mode</th>${Object.values(workload).map(l=>`<th>${esc(l)}</th>`).join("")}</tr></thead>
+    <tbody>${Object.entries(s.modes).map(([mode,m])=>`<tr><th scope="row">${esc(mode)}</th>${Object.entries(workload).map(([k,l])=>`<td>${field(m,k,"mode-"+mode,mode+" "+l)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+    <details><summary>Metric limits and targets</summary><div class="row">${Object.entries(metrics).map(([k,l])=>`<label>${esc(l)} ${field(s.limits,k,"limits","Limit "+l)}</label>`).join("")}</div></details></form>
+    <p class="sub">Formulas are evaluated parametrically from the study model (${esc(budgetModel.name)}). Peak metrics cover every enabled mode; weighted metrics use the configured mode weights.</p>
+    <div class="row">${family?'<button data-page="Variants">Inspect processing paths</button>':'<button data-page="Graph">Inspect trace graph</button>'}<code>Configuration ${p.configuration_digest.slice(0,16)}</code></div></section>`;
+}
+function editBudget(){
+    const p=currentProduct.id,s=structuredClone(draftStudy.products[p]);
+    let error="";
+    for(const f of $("#bform").querySelectorAll("input")){
+        const {group,key}=f.dataset,v=f.value===""?null:Number(f.value);
+        const mustBePos=group==="limits"?(budgetModel.metrics[key]?.positive_limit!==false):group==="base"?Boolean(productFieldDefs[key]?.positive):Boolean(budgetModel.mode_fields[key]?.positive);
+        if(!f.validity.valid||(v===0&&mustBePos))
+            error="Enter nonnegative quantities, with positive values where strictly required.";
+        const obj=group==="base"?(isV2Budget?(s.fields=s.fields||{}):s):group==="limits"?s.limits:s.modes[group.slice(5)];
+        obj[key]=v;
+    }
+    const rows=Object.values(s.modes);
+    const wf=budgetModel.weight_field,wt=Number(budgetModel.weight_total??100);
+    if(wf){
+        const total=rows.reduce((n,m)=>n+(m[wf]??0),0);
+        if(rows.some(m=>m[wf]==null)||Math.abs(total-wt)>1e-8)
+            error=`Mode weights (${budgetModel.mode_fields[wf]?.label||wf}) must total ${bfmt(wt)}. Current total ${bfmt(total)}.`;
+    }
+    for(const [k,def] of Object.entries(budgetModel.mode_fields)){
+        if(def.required&&rows.some(m=>m[k]==null))error=`Supply a value for required mode field ${def.label||k}.`;
+    }
+    $("#bdownload").disabled=!!error;
+    $("#bnotice").textContent=error?error+" Comparison retains the last valid inputs.":"Updated locally. Download the study to retain changes.";
+    if(!error){
+        draftStudy.products[p]=s;
+        $("#bcompare").innerHTML=comparison();
+    }
+}
+document.addEventListener("input",e=>{if(e.target.closest("#bform"))editBudget()});
+document.addEventListener("click",e=>{
+    if(e.target.closest("[data-reset-study]")){
+        draftStudy.products[currentProduct.id]=structuredClone(study.inputs.products[currentProduct.id]);render();
+    }
+    if(e.target.closest("[data-save-study]")){
+        const a=document.createElement("a");
+        const spec={...draftStudy,basis:"Edited scenario, unverified. Original basis: "+study.inputs.basis};
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(spec,null,2)],{type:"application/json"}));
+        a.download="budget-study.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    }
+});
+function variantView(){
+    const product=currentProduct;
+    const provider=family.providers[currentMode];
+    const [capture,...tail]=family.common;
+    const path=provider?[capture,family.dispatch,provider.function,...tail]:family.common;
+    const flow=path.map((id,i)=>`<div class="vstep"><small>${i+1} &nbsp; ${esc(name(owners(id)[0]?.source))}</small>${button(id)}</div>`).join('<span aria-hidden="true">→</span>');
+    const modeButtons=[...product.providers,"Everyday"].map(k=>`<button data-mode="${esc(k)}" aria-pressed="${k===currentMode}">${esc(k)}</button>`).join("");
+    const matrix=family.products.map(p=>`<tr class="${p===product?'chosen':''}"><th scope="row"><button data-product="${esc(p.id)}" aria-pressed="${p===product}">${esc(p.id)}</button></th>
+        ${Object.keys(family.providers).map(k=>`<td>${p.providers.includes(k)?(p.default===k?'Default':'Available'):'Excluded'}</td>`).join("")}
+        <td>${ids(p.capabilities)}</td><td>${p.exchanges.length}</td></tr>`).join("");
+    return `<section><div class="row spread"><h2>Product family</h2>${tag("Draft configurations",true)}</div>
+        <p class="sub">Choose a product to inspect its processing options. Each configuration uses the same Capella model.</p>
+        <div class="scroll"><table class="family"><thead><tr><th scope="col">Product</th>${Object.keys(family.providers).map(k=>`<th scope="col">${esc(k)}</th>`).join("")}<th scope="col">Required capabilities</th><th scope="col">Exchanges · all layers</th></tr></thead><tbody>${matrix}</tbody></table></div>
+        <details class="line"><summary>Design a new product or edit a configuration</summary>
+        <form id="familyEdit"><p class="sub">Start from the selected product. Use a new ID to add a design or keep the selected ID to replace it in the downloaded draft.</p>
+        <div class="row"><label>Product ID <input name="productId" required maxlength="48" pattern="[A-Za-z][A-Za-z0-9_\\-]*" value="${esc(product.id)}"></label>
+        <label>Default provider <select name="primary">${Object.keys(family.providers).map(k=>`<option ${k===product.default?"selected":""}>${esc(k)}</option>`).join("")}</select></label></div>
+        <fieldset><legend>Included providers</legend>${Object.entries(family.providers).map(([k,v])=>`<label><input name="enabled" type="checkbox" value="${esc(k)}" ${product.providers.includes(k)?"checked":""}> ${esc(k)} · ${ids(v.requires)}</label> `).join("")}</fieldset>
+        <p class="sub">The draft requests the capabilities shown above. Validate it with SEH explore --variants before using the new configuration.</p>
+        <button type="submit">Download family draft</button> <span role="status" id="editNotice"></span></form></details>
+        </section><section><div class="row spread"><h2>${esc(product.id)} listening path</h2><div class="row" role="group" aria-label="Processing mode">${modeButtons}</div></div>
+        <p class="sub">${provider?'One enhancement provider processes each frame. Invalid or late output falls back to the reference frame.':'Reference audio bypasses enhancement. Hearing compensation and output limits remain active.'}</p>
+        <div class="vroute">${flow}</div>
+        <p class="sub">Select a function to inspect the shared model. Hardware budgets and listening performance are unverified.</p>
+        <div class="row spread"><code>Configuration ${product.configuration_digest.slice(0,16)}</code><button data-export="true">Download configuration</button></div></section>
+        <section><h2>Requirement coverage · ${esc(product.id)}</h2>
+        <p class="sub">Only complete paths included in this product are listed. Run provider checks for the enabled modes only. Checks covering multiple alternatives require evidence across the family.</p>
+        ${product.traces.map(t=>{
+            const criteria=product.criteria.filter(c=>c.requirement_id===t.requirement_id);
+            return `<details class="line"><summary>${esc(t.requirement_id)} · ${t.paths.length} paths · ${criteria.length} criteria awaiting tests</summary>
+            <p>${esc(records.get(t.requirement_id)?.statement)}</p>
+            ${t.paths.map(p=>`<div class="row line">${Object.keys(layers).map(l=>button(p.steps[l])).join(" ← ")}</div>`).join("")}
+            <ul>${criteria.map(c=>`<li>${esc(c.criterion)}</li>`).join("")}</ul></details>`
+        }).join("")}</section>`;
+}
+document.addEventListener("submit",event=>{
+    if(event.target.id!=="familyEdit")return;
+    event.preventDefault();
+    const form=new FormData(event.target), id=form.get("productId"), providers=form.getAll("enabled"), primary=form.get("primary");
+    const notice=$("#editNotice");
+    if(!providers.includes(primary)){notice.textContent="Include the default provider.";return}
+    const products=family.products.map(({id,providers,default:d,capabilities})=>({id,providers,default:d,capabilities}));
+    if(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(id)||products.some(p=>p.id!==currentProduct.id&&p.id.toLowerCase()===id.toLowerCase())){
+        notice.textContent="Choose a unique, valid product ID.";return
+    }
+    const draft={id,providers,default:primary,capabilities:[...new Set(providers.flatMap(k=>family.providers[k].requires))]};
+    if(id===currentProduct.id)products[products.findIndex(p=>p.id===id)]=draft;
+    else products.push(draft);
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([JSON.stringify({...family,products},null,2)],{type:"application/json"}));
+    a.download="variants-draft.json";a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    notice.textContent="Draft exported. The current family remains unchanged.";
+});
+function variantAction(d){
+    if(d.product){
+        currentProduct=studyProducts.find(p=>p.id===d.product);
+        currentMode=currentProduct.default;
+    }else if(d.mode){
+        currentMode=d.mode;
+    }else{
+        const a=document.createElement("a");
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(currentProduct,null,2)],{type:"application/json"}));
+        a.download=currentProduct.id+".json";a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),1000);return;
+    }
+    render();
+    $(d.product?'[data-product][aria-pressed=true]':'[data-mode][aria-pressed=true]').focus({preventScroll:true});
+}
+function reviewPacketView(){
+    const outcome=rpState.outcome,runId=rpState.runId,reviewer=rpState.reviewer,rationale=rpState.rationale,nativePath=rpState.nativePath;
+    const cmd=buildReviewCommand();
+    return `<section><div class="row spread"><h2>Engineering review packet &amp; sign-off</h2>${tag("Draft attestation · CLI required",true)}</div>
+    <p class="sub">Compose a human engineering review packet tied to this snapshot's digests. Exporting a packet does not modify <code>runs/</code> or attest approval — execute the generated <code>seh review-run</code> command locally.</p>
+    <div class="rpgrid">
+      <label>Run ID<input id="rpRunId" value="${esc(runId)}" placeholder="e.g. m5-playback-feedback"></label>
+      <label>Reviewer name<input id="rpReviewer" value="${esc(reviewer)}" placeholder="Lead Systems Engineer"></label>
+      <label>Outcome<select id="rpOutcome">${["approved_experiment","changes_requested","rejected","accepted_baseline"].map(o=>`<option value="${o}" ${o===outcome?"selected":""}>${o}</option>`).join("")}</select></label>
+      <label>Native comparison report (optional)<input id="rpNative" value="${esc(nativePath)}" placeholder="reports/native-check/comparison.json"></label>
+    </div>
+    <label>Rationale<textarea id="rpRationale" rows="3" placeholder="Record architectural assessment, open findings, and conditions for approval.">${esc(rationale)}</textarea></label>
+    <div class="row"><button type="button" class="mini" id="rpPrefill">Insert snapshot findings summary</button>
+    <button type="button" class="mini" id="rpCopy">Copy CLI command</button>
+    <button type="button" class="primary mini" id="rpDownloadMd">Download Review Packet (.md)</button>
+    <button type="button" class="mini" id="rpDownloadJson">Download Review Packet (.json)</button>
+    <span role="status" id="rpStatus"></span></div>
+    <code class="cmdbox" id="rpCommand">${esc(cmd)}</code></section>`;
+}
+const rpState={
+    runId:data.workcopy||"review-run",
+    reviewer:"",
+    outcome:"approved_experiment",
+    nativePath:data.workbench?.nativePath||(data.native_comparison?"reports/native-comparison/comparison.json":""),
+    rationale:""
+};
+function psQuote(s){return '"' + String(s||"").replaceAll('"','`"') + '"';}
+function buildReviewCommand(){
+    const parts=["seh","review-run",rpState.runId||"<run_id>",
+        "--reviewer",psQuote(rpState.reviewer||"<reviewer-name>"),
+        "--outcome",rpState.outcome,
+        "--rationale",psQuote(rpState.rationale||"<rationale>")];
+    if(rpState.nativePath.trim())parts.push("--native-report",psQuote(rpState.nativePath.trim()));
+    return parts.join(" ");
+}
+function buildReviewSummaryText(){
+    const n=data.native_comparison;
+    const natStr=n?`Native Capella comparison: ${n.status} (Errors ${n.before.Error}->${n.after.Error}, Warnings ${n.before.Warning}->${n.after.Warning}).`:`Native Capella validation: ${data.native_capella_validation}.`;
+    const verStr=`Verification criteria: ${data.verification.criteria.length} total (${JSON.stringify(data.verification.counts)}).`;
+    const gapStr=`Structural findings: ${problems.length} open item(s).`;
+    return `${gapStr} ${natStr} ${verStr} Snapshot model digest ${data.model_digest.slice(0,12)}, evidence digest ${data.evidence_digest.slice(0,12)}.`;
+}
+function buildReviewPacketObject(){
+    return {
+        schema_version:1,
+        kind:"seh_review_packet_draft",
+        project:data.project,
+        workcopy:data.workcopy||"reference",
+        model_digest:data.model_digest,
+        evidence_digest:data.evidence_digest,
+        run_id:rpState.runId,
+        reviewer:rpState.reviewer,
+        outcome:rpState.outcome,
+        rationale:rpState.rationale,
+        native_report:rpState.nativePath||null,
+        native_capella_validation:data.native_capella_validation,
+        behavioral_verification:data.behavioral_verification,
+        structural_gap_count:problems.length,
+        cli_command:buildReviewCommand(),
+        governance_note:"Draft review packet exported from offline Explorer. Execute cli_command locally to record a human attestation in runs/."
+    };
+}
+function buildReviewPacketMarkdown(){
+    const p=buildReviewPacketObject();
+    return [
+        `# Engineering Review Packet — ${p.project}`,
+        "",
+        `- **Run ID:** \`${p.run_id}\``,
+        `- **Workcopy:** \`${p.workcopy}\``,
+        `- **Model digest:** \`${p.model_digest}\``,
+        `- **Evidence digest:** \`${p.evidence_digest}\``,
+        `- **Proposed outcome:** \`${p.outcome}\``,
+        `- **Reviewer:** ${p.reviewer||"_TBD_"}`,
+        `- **Native Capella validation:** \`${p.native_capella_validation}\``,
+        `- **Behavioral verification:** \`${p.behavioral_verification}\``,
+        `- **Open structural gaps:** ${p.structural_gap_count}`,
+        "",
+        "## Rationale",
+        "",
+        p.rationale||"_No rationale entered yet._",
+        "",
+        "## Local CLI Sign-Off Command",
+        "",
+        "```powershell",
+        p.cli_command,
+        "```",
+        "",
+        `> ${p.governance_note}`,
+        ""
+    ].join("\n");
+}
+// --- Interactive Pan/Zoom SVG Architecture & Traceability Graph ---
+let graphMode=data.traces.length?"trace":"model";
+let graphReq="",graphSearch="",graphAlloc=true,graphDeploy=true,graphVerify=true;
+let graphSelected="";
+let graphCam={x:20,y:20,k:1};
+let lastGraph={nodes:[],edges:[],width:1200,height:540};
+function trunc(s,n=24){const t=String(s||"");return t.length>n?t.slice(0,n-1)+"…":t;}
+function buildTraceGraph(){
+    const colOrder=[];
+    const gNodes=new Map();
+    const gEdges=[];
+    const edgeSet=new Set();
+    const addNode=(id,col,kind,label,sub,modelId=null,extraCls="")=>{
+        if(!gNodes.has(id))gNodes.set(id,{id,col,kind,label,sub,modelId,extraCls});
+    };
+    const addEdge=(src,tgt,etype)=>{
+        const key=`${src}|${tgt}|${etype}`;
+        if(!edgeSet.has(key)&&src!==tgt&&gNodes.has(src)&&gNodes.has(tgt)){
+            edgeSet.add(key);gEdges.push({src,tgt,etype});
+        }
+    };
+    const deployEdges=edges.filter(e=>e.type==="PartDeploymentLink");
+    const hostByComp=new Map();
+    for(const e of deployEdges){
+        if(!hostByComp.has(e.source))hostByComp.set(e.source,[]);
+        hostByComp.get(e.source).push(e.target);
+    }
+    const filterTerm=graphSearch.trim().toLowerCase();
+    const matchText=s=>!filterTerm||String(s||"").toLowerCase().includes(filterTerm);
+
+    if(graphMode==="trace"&&data.traces.length){
+        colOrder.push({key:"REQ",title:"Requirements"},{key:"OA",title:"OA · Operational"},{key:"SA",title:"SA · System"},{key:"LA",title:"LA · Logical"},{key:"PA",title:"PA · Physical"});
+        let hasHost=false,hasVer=false;
+        const activeTraces=data.traces.filter(t=>(!graphReq||t.requirement_id===graphReq)&&matchText(t.requirement_id+" "+(records.get(t.requirement_id)?.statement||"")));
+        for(const t of activeTraces){
+            const req=records.get(t.requirement_id);
+            const rid="req:"+t.requirement_id;
+            addNode(rid,"REQ","req",t.requirement_id,req?.statement||"",null);
+            for(const p of t.paths){
+                let prev=rid;
+                for(const l of ["OA","SA","LA","PA"]){
+                    const uid=p.steps[l];
+                    if(!uid||!nodes[uid])continue;
+                    addNode(uid,l,l,name(uid),nodes[uid].type,uid);
+                    addEdge(prev,uid,prev===rid?"trace":"realization");
+                    prev=uid;
+                    if(graphAlloc){
+                        for(const alloc of owners(uid)){
+                            const cid=alloc.source;
+                            if(nodes[cid]){
+                                addNode(cid,l,l,name(cid),nodes[cid].type+(nodes[cid].is_actor?" · Actor":""),cid);
+                                addEdge(uid,cid,"allocation");
+                                if(graphDeploy&&l==="PA"&&hostByComp.has(cid)){
+                                    for(const hid of hostByComp.get(cid)){
+                                        if(nodes[hid]){
+                                            hasHost=true;
+                                            addNode("host:"+hid,"HOST","host",name(hid),"PA Node Host",hid);
+                                            addEdge(cid,"host:"+hid,"deployment");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if(graphVerify){
+                const crits=data.verification.criteria.filter(c=>c.requirement_id===t.requirement_id);
+                for(const c of crits){
+                    hasVer=true;
+                    const vid="ver:"+c.criterion_id;
+                    const st=c.status||"untested";
+                    addNode(vid,"VER","ver",c.criterion,st.replace("_"," "),null,"ver-"+st);
+                    // Connect PA/last layer step or requirement to verification criterion
+                    const lastIds=[...new Set(t.paths.map(p=>p.steps.PA||p.steps.LA||p.steps.SA||p.steps.OA).filter(Boolean))];
+                    if(lastIds.length){
+                        for(const lid of lastIds)addEdge(lid,vid,"verification");
+                    }else{
+                        addEdge(rid,vid,"verification");
+                    }
+                }
+            }
+        }
+        if(hasHost)colOrder.push({key:"HOST",title:"PA Hosts"});
+        if(hasVer)colOrder.push({key:"VER",title:"Verification"});
+    }else{
+        colOrder.push({key:"OA",title:"OA · Operational"},{key:"SA",title:"SA · System"},{key:"LA",title:"LA · Logical"},{key:"PA",title:"PA · Physical"});
+        let hasHost=false;
+        const paths=(data.model_paths||[]).filter(p=>{
+            const idsList=Object.values(p.steps);
+            return !filterTerm||idsList.some(id=>matchText(name(id)+" "+id));
+        }).slice(0,45);
+        for(const p of paths){
+            let prev=null;
+            for(const l of ["OA","SA","LA","PA"]){
+                const uid=p.steps[l];
+                if(!uid||!nodes[uid])continue;
+                addNode(uid,l,l,name(uid),nodes[uid].type,uid);
+                if(prev)addEdge(prev,uid,"realization");
+                prev=uid;
+                if(graphAlloc&&nodes[uid].category==="function"){
+                    for(const alloc of owners(uid)){
+                        const cid=alloc.source;
+                        if(nodes[cid]){
+                            addNode(cid,l,l,name(cid),nodes[cid].type,cid);
+                            addEdge(uid,cid,"allocation");
+                            if(graphDeploy&&l==="PA"&&hostByComp.has(cid)){
+                                for(const hid of hostByComp.get(cid)){
+                                    if(nodes[hid]){
+                                        hasHost=true;
+                                        addNode("host:"+hid,"HOST","host",name(hid),"PA Node Host",hid);
+                                        addEdge(cid,"host:"+hid,"deployment");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for(const ex of edges){
+            if((ex.type==="FunctionalExchange"||ex.type==="ComponentExchange")&&gNodes.has(ex.source)&&gNodes.has(ex.target)){
+                addEdge(ex.source,ex.target,"exchange");
+            }
+        }
+        if(hasHost)colOrder.push({key:"HOST",title:"PA Hosts"});
+    }
+
+    const colW=220,colGap=56,nodeW=196,nodeH=52,nodeGap=16,padX=20,padY=46;
+    const byCol=new Map(colOrder.map(c=>[c.key,[]]));
+    for(const n of gNodes.values()){
+        if(byCol.has(n.col))byCol.get(n.col).push(n);
+    }
+    let maxH=360;
+    const columns=[];
+    colOrder.forEach((c,ci)=>{
+        const list=byCol.get(c.key)||[];
+        list.sort((a,b)=>a.label.localeCompare(b.label));
+        const cx=padX+ci*(colW+colGap);
+        const ch=Math.max(300,padY+list.length*(nodeH+nodeGap)+24);
+        if(ch>maxH)maxH=ch;
+        columns.push({...c,x:cx,w:colW,h:ch,count:list.length});
+        list.forEach((n,ni)=>{
+            n.x=cx+(colW-nodeW)/2;
+            n.y=padY+ni*(nodeH+nodeGap);
+            n.w=nodeW;n.h=nodeH;
+        });
+    });
+    const totalW=Math.max(760,padX*2+colOrder.length*colW+Math.max(0,colOrder.length-1)*colGap);
+    return {nodes:[...gNodes.values()],nodeMap:gNodes,edges:gEdges,columns,width:totalW,height:maxH+24};
+}
+function connectedSubgraph(g,seed){
+    if(!seed||!g.nodeMap.has(seed))return {nodes:null,edges:null};
+    const adj=new Map();
+    g.edges.forEach((e,i)=>{
+        if(!adj.has(e.src))adj.set(e.src,[]);
+        if(!adj.has(e.tgt))adj.set(e.tgt,[]);
+        adj.get(e.src).push([e.tgt,i]);
+        adj.get(e.tgt).push([e.src,i]);
+    });
+    const vis=new Set([seed]),eVis=new Set(),q=[seed];
+    while(q.length){
+        const cur=q.shift();
+        for(const [nb,ei] of (adj.get(cur)||[])){
+            eVis.add(ei);
+            if(!vis.has(nb)){vis.add(nb);q.push(nb);}
+        }
+    }
+    return {nodes:vis,edges:eVis};
+}
+function renderGraphSvg(g){
+    const hl=connectedSubgraph(g,graphSelected);
+    const colRects=g.columns.map(c=>`<rect class="gcol" x="${c.x}" y="10" width="${c.w}" height="${g.height-20}" rx="10"/><text class="gcolhead" x="${c.x+12}" y="30">${esc(c.title)} (${c.count})</text>`).join("");
+    const edgePaths=g.edges.map((e,idx)=>{
+        const a=g.nodeMap.get(e.src),b=g.nodeMap.get(e.tgt);
+        const sameCol=Math.abs(a.x-b.x)<10;
+        let d;
+        if(sameCol){
+            const x=a.x+a.w,y1=a.y+a.h/2,y2=b.y+b.h/2,cx=x+34;
+            d=`M${x} ${y1} C${cx} ${y1}, ${cx} ${y2}, ${x} ${y2}`;
+        }else{
+            const lr=a.x<b.x;
+            const x1=lr?a.x+a.w:a.x,y1=a.y+a.h/2,x2=lr?b.x:b.x+b.w,y2=b.y+b.h/2,mx=(x1+x2)/2;
+            d=`M${x1} ${y1} C${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
+        }
+        const cls=hl.edges?(hl.edges.has(idx)?"active":"dim"):"";
+        return `<path class="gedge etype-${e.etype} ${cls}" d="${d}"/>`;
+    }).join("");
+    const nodeBoxes=g.nodes.map(n=>{
+        const cls=hl.nodes?(hl.nodes.has(n.id)?"active":"dim"):"";
+        return `<g class="gnode kind-${n.kind} ${n.extraCls} ${cls}" role="button" tabindex="0" aria-label="${esc(n.label)}" data-gnode="${esc(n.id)}" transform="translate(${n.x},${n.y})">
+        <title>${esc(n.label)} — ${esc(n.sub)}</title>
+        <rect width="${n.w}" height="${n.h}"/>
+        <text x="10" y="21">${esc(trunc(n.label,25))}</text>
+        <text class="gsub" x="10" y="39">${esc(trunc(n.sub,29))}</text></g>`;
+    }).join("");
+    return `<svg id="traceSvg" viewBox="0 0 ${Math.max(900,g.width)} ${Math.max(520,g.height)}" role="img" aria-label="Interactive architecture and traceability graph">
+      <g id="graphViewport" transform="translate(${graphCam.x},${graphCam.y}) scale(${graphCam.k})">${colRects}${edgePaths}${nodeBoxes}</g></svg>`;
+}
+function graphHint(g){
+    return `<span class="sub">${g.nodes.length} nodes · ${g.edges.length} edges · Select a node to trace its path${data.workbench?" or draft a proposal":""}.</span>
+        ${data.workbench?`<button class="mini" id="reviewGaps">Review gaps (${problems.length}) →</button>`:""}`;
+}
+function graphView(){
+    const g=buildTraceGraph();
+    lastGraph=g;
+    if(graphSelected&&!g.nodeMap.has(graphSelected))graphSelected="";
+    const sel=graphSelected?g.nodeMap.get(graphSelected):null;
+    const hl=connectedSubgraph(g,graphSelected);
+    return `<section><div class="row spread"><h2>Interactive architecture &amp; traceability graph</h2>
+      <div class="row">
+        <button class="mini" data-gmode="trace" aria-pressed="${graphMode==="trace"}">Traceability paths</button>
+        <button class="mini" data-gmode="model" aria-pressed="${graphMode==="model"}">Model realizations</button>
+        <button class="mini" data-gzoom="in">＋ Zoom</button>
+        <button class="mini" data-gzoom="out">− Zoom</button>
+        <button class="mini" data-gzoom="fit">Fit</button>
+        <button class="mini" id="exportSvgBtn">Export SVG</button>
+      </div></div>
+      <p class="sub">Drag to pan, scroll to zoom. Click any node to highlight its connected end-to-end path across OA → SA → LA → PA → Deployment → Verification. Double-click a model node to inspect it.</p>
+      <div class="tools">
+        ${data.traces.length&&graphMode==="trace"?`<select id="gReq" aria-label="Filter requirement"><option value="">All active requirements (${data.traces.length})</option>${data.traces.map(t=>`<option value="${esc(t.requirement_id)}" ${graphReq===t.requirement_id?"selected":""}>${esc(t.requirement_id)}</option>`).join("")}</select>`:""}
+        <input id="gSearch" type="search" value="${esc(graphSearch)}" placeholder="Filter nodes by name or ID">
+        <label class="row" style="margin:0;font-weight:500"><input type="checkbox" id="gAlloc" style="width:auto;margin:0" ${graphAlloc?"checked":""}> Allocations</label>
+        <label class="row" style="margin:0;font-weight:500"><input type="checkbox" id="gDeploy" style="width:auto;margin:0" ${graphDeploy?"checked":""}> PA Hosts</label>
+        ${graphMode==="trace"?`<label class="row" style="margin:0;font-weight:500"><input type="checkbox" id="gVerify" style="width:auto;margin:0" ${graphVerify?"checked":""}> Verification</label>`:""}
+      </div>
+      <div class="ginfo row spread" id="ginfo">
+        ${sel?`<div><b>${esc(sel.label)}</b> · <span class="sub">${esc(sel.sub)}</span> · ${tag((hl.nodes?.size||1)+" connected nodes")}</div>
+        ${graphActions(sel)}`
+        :graphHint(g)}
+      </div>
+      <div class="gwrap" id="gwrap">${g.nodes.length?renderGraphSvg(g):empty("No graph nodes match the current filter.")}</div></section>`;
+}
+function applyGraphTransform(){
+    const vp=$("#graphViewport");
+    if(vp)vp.ownerSVGElement.setAttribute("viewBox",`0 0 ${$("#gwrap").clientWidth} ${$("#gwrap").clientHeight}`);
+    if(vp)vp.setAttribute("transform",`translate(${graphCam.x},${graphCam.y}) scale(${graphCam.k})`);
+}
+function fitGraph(){
+    const wrap=$("#gwrap");
+    if(!wrap||!lastGraph.width)return;
+    const rw=wrap.clientWidth||900,rh=wrap.clientHeight||560;
+    const k=Math.min(1.2,Math.max(0.35,Math.min((rw-24)/lastGraph.width,(rh-24)/lastGraph.height)));
+    graphCam={x:Math.max(12,(rw-lastGraph.width*k)/2),y:Math.max(12,(rh-lastGraph.height*k)/2),k};
+    applyGraphTransform();
+}
+let gDrag=null;
+document.addEventListener("pointerdown",e=>{
+    const wrap=e.target.closest("#gwrap");
+    if(!wrap||e.button!==0)return;
+    gDrag={x:e.clientX,y:e.clientY,ox:graphCam.x,oy:graphCam.y,moved:false};
+    wrap.classList.add("dragging");
+});
+document.addEventListener("pointermove",e=>{
+    if(!gDrag)return;
+    const dx=e.clientX-gDrag.x,dy=e.clientY-gDrag.y;
+    if(Math.hypot(dx,dy)>4)gDrag.moved=true;
+    graphCam.x=gDrag.ox+dx;graphCam.y=gDrag.oy+dy;
+    applyGraphTransform();
+});
+document.addEventListener("pointerup",()=>{
+    if(!gDrag)return;
+    $("#gwrap")?.classList.remove("dragging");
+    setTimeout(()=>{gDrag=null;},0);
+});
+document.addEventListener("wheel",e=>{
+    const wrap=e.target.closest("#gwrap");
+    if(!wrap)return;
+    e.preventDefault();
+    const factor=e.deltaY<0?1.12:0.89;
+    const nk=Math.min(3,Math.max(0.25,graphCam.k*factor));
+    const rect=wrap.getBoundingClientRect();
+    const mx=e.clientX-rect.left,my=e.clientY-rect.top;
+    graphCam.x=mx-(mx-graphCam.x)*(nk/graphCam.k);
+    graphCam.y=my-(my-graphCam.y)*(nk/graphCam.k);
+    graphCam.k=nk;
+    applyGraphTransform();
+},{passive:false});
+document.addEventListener("dblclick",e=>{
+    const gn=e.target.closest("[data-gnode]");
+    if(!gn)return;
+    const n=lastGraph.nodeMap?.get(gn.dataset.gnode);
+    if(n?.modelId&&nodes[n.modelId])inspect(n.modelId);
+});
+// --- Side-by-Side Semantic Snapshot Diff Viewer ---
+let customDiff=null,diffLayer="",diffKind="",diffQuery="";
+let diffBeforeFile=null,diffAfterFile=null;
+function computeClientDiff(beforeArch,afterArch,bLabel,aLabel){
+    const bElems=beforeArch.elements||{},aElems=afterArch.elements||{};
+    const bRels=Object.fromEntries((beforeArch.relations||[]).map(r=>[r.id,r]));
+    const aRels=Object.fromEntries((afterArch.relations||[]).map(r=>[r.id,r]));
+    const added=[],removed=[],modified=[];
+    for(const id of Object.keys(aElems).sort()){if(!(id in bElems))added.push(aElems[id]);}
+    for(const id of Object.keys(bElems).sort()){if(!(id in aElems))removed.push(bElems[id]);}
+    for(const id of Object.keys(aElems).sort()){
+        if(!(id in bElems))continue;
+        const b=bElems[id],a=aElems[id],ch={};
+        for(const f of ["name","type","layer","category","parent","nature","is_actor"]){
+            if(b[f]!==a[f])ch[f]={before:b[f],after:a[f]};
+        }
+        if(Object.keys(ch).length)modified.push({id,before:b,after:a,changes:ch});
+    }
+    const addedRels=Object.keys(aRels).filter(i=>!(i in bRels)).sort().map(i=>aRels[i]);
+    const removedRels=Object.keys(bRels).filter(i=>!(i in aRels)).sort().map(i=>bRels[i]);
+    const modRels=[];
+    for(const id of Object.keys(aRels).sort()){
+        if(!(id in bRels))continue;
+        const br=bRels[id],ar=aRels[id];
+        if(br.name!==ar.name||br.source!==ar.source||br.target!==ar.target||br.type!==ar.type)modRels.push({id,before:br,after:ar});
+    }
+    return {
+        before_label:bLabel,after_label:aLabel,
+        before_digest:beforeArch.model_digest||"unknown",after_digest:afterArch.model_digest||"unknown",
+        summary:{added_elements:added.length,removed_elements:removed.length,modified_elements:modified.length,
+            added_relations:addedRels.length,removed_relations:removedRels.length,modified_relations:modRels.length},
+        added_elements:added,removed_elements:removed,modified_elements:modified,
+        added_relations:addedRels,removed_relations:removedRels,modified_relations:modRels
+    };
+}
+function diffView(){
+    const df=customDiff||data.diff||null;
+    const picker=`<details class="line" ${df?"":"open"}><summary>Compare local architecture.json snapshots offline</summary>
+      <p class="sub">Load an earlier <code>architecture.json</code> to compare against this snapshot, or load both Before and After files. Runs 100% locally in your browser.</p>
+      <div class="row">
+        <label style="margin:0">Before snapshot (.json)<input type="file" id="diffBeforeInput" accept=".json"></label>
+        <label style="margin:0">After snapshot (optional; defaults to current)<input type="file" id="diffAfterInput" accept=".json"></label>
+        <button type="button" class="primary mini" id="runLocalDiff">Compare snapshots</button>
+        ${customDiff?'<button type="button" class="mini" id="resetLocalDiff">Reset to bundled diff</button>':""}
+        <span role="status" id="diffStatus"></span>
+      </div></details>`;
+    if(!df){
+        return `<section><h2>Semantic snapshot diff</h2><p class="sub">No baseline comparison was bundled into this Explorer (use <code>seh explore --compare-workcopy NAME</code> or <code>--compare-reference</code> to embed one automatically).</p>${picker}</section>`;
+    }
+    const s=df.summary;
+    const matchQ=(...vals)=>!diffQuery||vals.join(" ").toLowerCase().includes(diffQuery.toLowerCase());
+    const added=df.added_elements.filter(e=>(!diffLayer||e.layer===diffLayer)&&(!diffKind||diffKind==="added")&&matchQ(e.name,e.id,e.type));
+    const removed=df.removed_elements.filter(e=>(!diffLayer||e.layer===diffLayer)&&(!diffKind||diffKind==="removed")&&matchQ(e.name,e.id,e.type));
+    const modified=df.modified_elements.filter(m=>(!diffLayer||m.after.layer===diffLayer||m.before.layer===diffLayer)&&(!diffKind||diffKind==="modified")&&matchQ(m.id,m.before.name,m.after.name,m.after.type));
+    const preview=data.workbench&&df.before_digest===data.model_digest&&df.after_label?.startsWith("preview-");
+    const endpoint=id=>df.added_elements.find(e=>e.id===id)?.name||name(id);
+    const elemBtn=e=>nodes[e.id]?button(e.id):`<b>${esc(e.name||e.id)}</b>`;
+    return `<section><div class="row spread"><h2>Side-by-side semantic diff</h2><div class="row">${tag(df.before_label+" → "+df.after_label)}<code>${esc((df.before_digest||"").slice(0,10))} → ${esc((df.after_digest||"").slice(0,10))}</code></div></div>
+      <div class="diffkpis">
+        <div class="diffkpi add"><small>Added elements</small><strong>+${s.added_elements}</strong></div>
+        <div class="diffkpi rem"><small>Removed elements</small><strong>−${s.removed_elements}</strong></div>
+        <div class="diffkpi mod"><small>Modified elements</small><strong>~${s.modified_elements}</strong></div>
+        <div class="diffkpi"><small>Relations Δ</small><strong>+${s.added_relations} / −${s.removed_relations} / ~${s.modified_relations}</strong></div>
+      </div>
+      ${picker}
+      <div class="tools">
+        <select id="diffLayer" aria-label="Layer"><option value="">All layers</option>${Object.entries(layers).map(([k,v])=>`<option value="${k}" ${diffLayer===k?"selected":""}>${k} · ${v}</option>`).join("")}</select>
+        <select id="diffKind" aria-label="Change type"><option value="">All changes</option><option value="added" ${diffKind==="added"?"selected":""}>Added only</option><option value="modified" ${diffKind==="modified"?"selected":""}>Modified only</option><option value="removed" ${diffKind==="removed"?"selected":""}>Removed only</option></select>
+        <input id="diffQuery" type="search" value="${esc(diffQuery)}" placeholder="Filter diff by name, type, or UUID">
+      </div>
+      ${modified.length?`<h3>Modified elements · ${modified.length}</h3><div class="scroll"><table class="family"><thead><tr><th>Element</th><th>Field</th><th>Before (${esc(df.before_label)})</th><th>After (${esc(df.after_label)})</th></tr></thead><tbody>
+        ${modified.flatMap(m=>Object.entries(m.changes).map(([f,ch])=>`<tr><th scope="row">${elemBtn(m.after)}<br><code>${esc(m.id.slice(0,12))}</code></th><td>${esc(f)}</td><td><span class="diffbefore">${esc(ch.before??"—")}</span></td><td><span class="diffafter">${esc(ch.after??"—")}</span></td></tr>`)).join("")}
+      </tbody></table></div>`:""}
+      ${added.length?`<h3>Added elements · ${added.length}</h3>${added.map(e=>`<div class="diffcard add"><div class="row spread"><span>${tag(e.layer+" · "+e.type)} ${elemBtn(e)}</span><code>${esc(e.id)}</code></div></div>`).join("")}`:""}
+      ${removed.length?`<h3>Removed elements · ${removed.length}</h3>${removed.map(e=>`<div class="diffcard rem"><div class="row spread"><span>${tag(e.layer+" · "+e.type,true)} <b>${esc(e.name||e.id)}</b></span><code>${esc(e.id)}</code></div></div>`).join("")}`:""}
+      ${!added.length&&!removed.length&&!modified.length?empty("No element differences match the current filter."):""}
+      <details class="line" ${preview?"open":""}><summary>Relationship changes · +${df.added_relations.length} / −${df.removed_relations.length} / ~${df.modified_relations.length}</summary>
+        ${df.added_relations.map(r=>`<div class="diffcard add">+ <b>${esc(r.type)}</b> ${esc(r.name||"")} · <code>${esc(r.id)}</code>${preview?`<p>${esc(endpoint(r.source))} → ${esc(endpoint(r.target))}</p>`:""}</div>`).join("")}
+        ${df.removed_relations.map(r=>`<div class="diffcard rem">− <b>${esc(r.type)}</b> ${esc(r.name||"")} · <code>${esc(r.id)}</code></div>`).join("")}
+        ${df.modified_relations.map(r=>`<div class="diffcard">~ <b>${esc(r.after.type)}</b> ${esc(r.before.name||"")} → ${esc(r.after.name||"")} · <code>${esc(r.id)}</code></div>`).join("")}
+        ${!df.added_relations.length&&!df.removed_relations.length&&!df.modified_relations.length?empty("No relationship changes."):""}
+      </details></section>`;
+}
+let qSeverity="",qCategory="",qSearch="";
+function qualityView(){
+    const q=data.quality;
+    if(!q)return `<section><h2>Architecture quality scorecard</h2>${empty("Quality scorecard was not computed for this snapshot.")}</section>`;
+    const findings=q.findings.filter(f=>(!qSeverity||f.severity===qSeverity)&&(!qCategory||f.category===qCategory)&&(!qSearch||JSON.stringify(f).toLowerCase().includes(qSearch.toLowerCase())));
+    const catCards=Object.entries(q.categories).map(([cat,info])=>{
+        const c=info.counts;
+        return `<button class="qcat" data-qcat="${esc(cat)}" aria-pressed="${qCategory===cat}">
+          <div class="row spread"><b>${esc(cat)}</b><strong>${info.score}/100</strong></div>
+          <span class="bar"><i style="width:${info.score}%"></i></span>
+          <small class="sub">${c.error} err · ${c.warning} warn · ${c.info} info</small></button>`;
+    }).join("");
+    const rows=findings.map(f=>`<tr>
+      <td><span class="qsev sev-${esc(f.severity)}">${esc(f.severity)}</span></td>
+      <td><code>${esc(f.rule)}</code></td>
+      <td>${esc(f.category)}</td>
+      <td>${esc(f.layer)}</td>
+      <td>${f.element_id&&nodes[f.element_id]?button(f.element_id):esc(f.element_name)}</td>
+      <td>${esc(f.message)}<br><small class="sub">${esc(f.remediation)}</small></td></tr>`).join("");
+    const catalogRows=Object.entries(q.rule_catalog||{}).map(([code,r])=>`<tr><td><code>${esc(code)}</code></td><td><span class="qsev sev-${esc(r.severity)}">${esc(r.severity)}</span></td><td>${esc(r.category)}</td><td><b>${esc(r.title)}</b><br><small class="sub">${esc(r.remediation)}</small></td></tr>`).join("");
+    return `<section><div class="row spread"><h2>Architecture quality scorecard</h2><button class="mini" id="qDownload">Download quality JSON</button></div>
+      <p class="sub">Deterministic static Arcadia check (${Object.keys(q.rule_catalog||{}).length} rules across 5 categories). Complements — does not replace — native Capella Sirius validation.</p>
+      <div class="qbanner">
+        <div class="qgrade grade-${esc(q.grade)}"><strong>${q.score}</strong><small>Grade ${esc(q.grade)}</small></div>
+        <div>
+          <div class="row"><b>${q.counts.total} finding${q.counts.total===1?"":"s"}</b>
+            <span class="qsev sev-error">${q.counts.error} error</span>
+            <span class="qsev sev-warning">${q.counts.warning} warning</span>
+            <span class="qsev sev-info">${q.counts.info} info</span></div>
+          <p class="sub">${q.metrics.leaf_functions} leaf functions · ${q.metrics.leaf_components} leaf components · ${q.metrics.relations} relations · ${q.records_checked?"Evidence records checked":"Model-only check"}</p>
+        </div>
+      </div>
+      <div class="qcatgrid">${catCards}</div>
+      <div class="tools">
+        <select id="qSeverity" aria-label="Filter severity"><option value="">All severities (${q.counts.total})</option>
+          <option value="error" ${qSeverity==="error"?"selected":""}>Error (${q.counts.error})</option>
+          <option value="warning" ${qSeverity==="warning"?"selected":""}>Warning (${q.counts.warning})</option>
+          <option value="info" ${qSeverity==="info"?"selected":""}>Info (${q.counts.info})</option></select>
+        <input id="qSearch" type="search" value="${esc(qSearch)}" placeholder="Filter findings by rule, element, or text">
+        ${qCategory?`<button class="mini" data-qcat="">Clear category (${esc(qCategory)})</button>`:""}
+      </div>
+      ${findings.length?`<div class="scroll"><table class="family"><thead><tr><th>Severity</th><th>Rule</th><th>Category</th><th>Layer</th><th>Element</th><th>Finding &amp; remediation</th></tr></thead><tbody>${rows}</tbody></table></div>`:empty(q.counts.total?"No findings match the current filter.":"No Arcadia quality findings detected — 100/100 Grade A!")}
+      <details class="line"><summary>Rule catalog · ${Object.keys(q.rule_catalog||{}).length} Arcadia rules</summary>
+        <div class="scroll"><table class="family"><thead><tr><th>Rule</th><th>Severity</th><th>Category</th><th>Description</th></tr></thead><tbody>${catalogRows}</tbody></table></div></details></section>`;
+}
+function codesignView(){
+    const cd=data.codesign;
+    if(!cd)return `<section><h2>HW/SW co-design</h2>${empty("Supply --resources <study.json> to run graph-bound node, link, and latency rollups.")}</section>`;
+    const s=cd.summary, res=cd.resources, resKeys=Object.keys(res);
+    const stTag=st=>`<span class="qsev sev-${st==="over"||st==="missed"?"error":st==="reserve"||st==="unknown"?"warning":"info"}">${esc(st)}</span>`;
+    const utilBar=(pct,st)=>`<div class="bbar"><i style="width:${Math.min(100,Math.max(0,pct??0))}%;${st==="over"?"background:#b42318":st==="reserve"?"background:#b86e00":""}"></i></div>`;
+    const nodeRows=Object.values(cd.nodes).map(n=>{
+        const cells=resKeys.map(k=>{
+            const r=n.resources[k];
+            return `<td class="${r.status==="over"?"miss":""}"><b>${bfmt(r.load)}</b> / ${bfmt(r.usable)} ${esc(res[k].unit)}<br><small class="sub">${r.utilization_pct!=null?bfmt(r.utilization_pct)+"% of "+bfmt(r.capacity):"no capacity"}</small>${utilBar(r.utilization_pct,r.status)}</td>`;
+        }).join("");
+        return `<tr><th scope="row">${nodes[n.id]?button(n.id):esc(n.name)}<br><small class="sub">${n.components.length} comp · ${n.functions.length} fn · ${n.reserve_pct}% res</small></th><td>${stTag(n.status)}</td>${cells}</tr>`;
+    }).join("");
+    const linkRows=Object.values(cd.links).map(lk=>`<tr>
+      <th scope="row">${esc(lk.name)}<br><small class="sub">${lk.endpoints.map(u=>nodes[u]?button(u,"mini"):esc(u)).join(" ↔ ")}</small></th>
+      <td>${stTag(lk.status)}</td>
+      <td class="${lk.status==="over"?"miss":""}"><b>${bfmt(lk.load_kbps)}</b> / ${bfmt(lk.usable_kbps)} kbps${utilBar(lk.utilization_pct,lk.status)}</td>
+      <td>${lk.utilization_pct!=null?bfmt(lk.utilization_pct)+"%":"—"}</td>
+      <td>${lk.latency_ms!=null?bfmt(lk.latency_ms)+" ms":"—"}</td>
+      <td>${lk.exchanges.length}</td></tr>`).join("");
+    const chainCards=Object.values(cd.chains).map(c=>{
+        const steps=c.steps.map(st=>st.kind==="function"
+            ?`<span class="tag">${nodes[st.id]?button(st.id):esc(st.name)} · ${st.ms!=null?bfmt(st.ms)+" ms":"?"}</span>`
+            :st.kind==="link"?`<span class="tag">↔ ${esc(st.name)} · ${st.ms!=null?bfmt(st.ms)+" ms":"?"}</span>`
+            :`<span class="tag warn">${esc(st.reason||"gap")}</span>`).join(" → ");
+        return `<div class="diffcard ${c.status==="met"?"add":c.status==="missed"?"rem":""}">
+          <div class="row spread"><span><b>${esc(c.label)}</b> ${stTag(c.status)}</span>
+            <span><b>${bfmt(c.total_ms)}</b> / ${bfmt(c.deadline_ms)} ms · slack <b>${bfmt(c.slack_ms)} ms</b></span></div>
+          <div class="row line">${steps}</div>
+          ${c.requirement_ids?.length?`<div class="row"><small class="sub">Requirements:</small> ${c.requirement_ids.map(r=>jump("Traceability",r,r)).join(" ")}</div>`:""}
+        </div>`;
+    }).join("");
+    const sugHtml=cd.suggestions?.length?`<section><h3>Draft redeployment suggestions · ${cd.suggestions.length}</h3>
+      <p class="sub">Greedy advisory proposals to relieve overloaded nodes without disconnecting PhysicalLink routes.</p>
+      ${cd.suggestions.map(sg=>`<div class="diffcard add"><b>Move ${nodes[sg.component]?button(sg.component):esc(sg.component_name)}</b> from ${nodes[sg.from_node]?button(sg.from_node):esc(sg.from_name)} → ${nodes[sg.to_node]?button(sg.to_node):esc(sg.to_name)}<br><small class="sub">${esc(sg.note)}</small></div>`).join("")}</section>`:"";
+    const findRows=cd.findings.map(f=>`<tr><td><span class="qsev sev-${esc(f.severity)}">${esc(f.severity)}</span></td><td><code>${esc(f.code)}</code></td><td>${f.element_id&&nodes[f.element_id]?button(f.element_id):esc(f.element_name)}</td><td>${esc(f.message)}<br><small class="sub">${esc(f.remediation)}</small></td></tr>`).join("");
+    return `<section><div class="row spread"><h2>HW/SW co-design margins</h2><button class="mini" id="cdDownload">Download co-design JSON</button></div>
+      <p class="sub">${esc(cd.basis)}</p>
+      <div class="diffkpis">
+        <div class="diffkpi ${s.nodes_over?"rem":"add"}"><small>PA Nodes (${s.nodes})</small><strong>${s.max_node_utilization_pct!=null?bfmt(s.max_node_utilization_pct)+"%":"—"}</strong><small>max util · ${s.nodes_over} over</small></div>
+        <div class="diffkpi ${s.links_over?"rem":"add"}"><small>Physical Links (${s.links})</small><strong>${s.max_link_utilization_pct!=null?bfmt(s.max_link_utilization_pct)+"%":"—"}</strong><small>max util · ${s.links_over} over</small></div>
+        <div class="diffkpi ${s.chains_missed?"rem":"add"}"><small>Latency Chains</small><strong>${s.chains_met}/${s.chains_met+s.chains_missed+s.chains_unknown} met</strong><small>worst slack ${s.worst_slack_ms!=null?bfmt(s.worst_slack_ms)+" ms":"—"}</small></div>
+        <div class="diffkpi ${cd.counts.error?"rem":cd.counts.warning?"mod":"add"}"><small>Co-design Findings</small><strong>${cd.counts.total}</strong><small>${cd.counts.error} err · ${cd.counts.warning} warn</small></div>
+      </div>
+      <h3>Node resource rollup (read live from Capella PA deployments)</h3>
+      <div class="scroll"><table class="family budgets"><thead><tr><th>PA Node</th><th>Status</th>${resKeys.map(k=>`<th>${esc(res[k].label)} (${esc(res[k].unit)})</th>`).join("")}</tr></thead><tbody>${nodeRows}</tbody></table></div>
+      <h3>Physical link bandwidth &amp; routing</h3>
+      <div class="scroll"><table class="family budgets"><thead><tr><th>Physical Link</th><th>Status</th><th>Load / usable</th><th>Util</th><th>Latency</th><th>Exchanges</th></tr></thead><tbody>${linkRows}</tbody></table></div>
+      ${chainCards?`<h3>End-to-end latency chains</h3>${chainCards}`:""}
+      ${cd.findings.length?`<h3>Findings · ${cd.counts.total}</h3><div class="scroll"><table class="family"><thead><tr><th>Severity</th><th>Code</th><th>Element</th><th>Finding &amp; remediation</th></tr></thead><tbody>${findRows}</tbody></table></div>`:empty("All node capacities, link bandwidths, and latency chains are within limits.")}
+      <details class="line"><summary>Calculation method</summary><p class="sub">${esc(cd.method)}</p></details></section>${sugHtml}`;
+}
+function render(){
+    $("nav").innerHTML=pages.map(p=>`<button aria-current="${p===page}" data-page="${p}">${p}</button>`).join("");
+    $("#intake").hidden=page!=="New need";
+    const views={"Trade study":tradeView,"Budgets":budgetView,"Variants":variantView,"Overview":overview,"Traceability":traces,"Graph":graphView,"Diff":diffView,"Quality":qualityView,"Co-design":codesignView,"Verification":verificationView,"Review":()=>nativeView()+reviewPacketView()+review(),"New need":()=>""};
+    $("#view").innerHTML=catalog[page]?viewpoint():(views[page]||browse)();
+    if($("#results"))results();
+    if(page==="Graph"&&$("#traceSvg"))fitGraph();
+}
+document.addEventListener("click",event=>{
+    const gn=event.target.closest("[data-gnode]");
+    if(gn&&(!gDrag||!gDrag.moved)){
+        const gid=gn.dataset.gnode;
+        graphSelected=graphSelected===gid?"":gid;
+        if(lastGraph.nodeMap){
+            $("#gwrap").innerHTML=renderGraphSvg(lastGraph);
+            applyGraphTransform();
+            const sel=graphSelected?lastGraph.nodeMap.get(graphSelected):null;
+            const hl=connectedSubgraph(lastGraph,graphSelected);
+            $("#ginfo").innerHTML=sel?`<div><b>${esc(sel.label)}</b> · <span class="sub">${esc(sel.sub)}</span> · ${tag((hl.nodes?.size||1)+" connected nodes")}</div>
+            ${graphActions(sel)}`
+            :graphHint(lastGraph);
+        }
+        return;
+    }
+    const b=event.target.closest("button");
+    if(!b)return;
+    const d=b.dataset;
+    if(d.propose!==undefined){openProposal(d.propose,d.rid,d.gap);return}
+    if(b.id==="reviewGaps"){page="Review";render();$("#gaps").scrollIntoView();return}
+    if(d.gmode){graphMode=d.gmode;graphSelected="";render();return}
+    if(d.gzoom){
+        if(d.gzoom==="fit"){fitGraph();return}
+        const f=d.gzoom==="in"?1.2:0.82;
+        graphCam.k=Math.min(3,Math.max(0.25,graphCam.k*f));
+        applyGraphTransform();return;
+    }
+    if(b.id==="gClearSel"){graphSelected="";render();return}
+    if(b.id==="exportSvgBtn"){
+        const svg=$("#traceSvg");
+        if(!svg)return;
+        const styleText=document.querySelector("style")?.textContent||"";
+        const standalone=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${lastGraph.width} ${lastGraph.height}"><style>${styleText}</style>${$("#graphViewport").innerHTML}</svg>`;
+        const a=document.createElement("a");
+        a.href=URL.createObjectURL(new Blob([standalone],{type:"image/svg+xml"}));
+        a.download="seh-traceability-graph.svg";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+        return;
+    }
+    if(b.id==="runLocalDiff"){
+        if(!diffBeforeFile){$("#diffStatus").textContent="Select a Before architecture.json file first.";return}
+        const readJson=f=>new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>{try{res(JSON.parse(fr.result))}catch(err){rej(err)}};fr.onerror=rej;fr.readAsText(f)});
+        Promise.all([readJson(diffBeforeFile),diffAfterFile?readJson(diffAfterFile):Promise.resolve(data)]).then(([bArch,aArch])=>{
+            customDiff=computeClientDiff(bArch,aArch,diffBeforeFile.name,diffAfterFile?diffAfterFile.name:(data.workcopy||"current"));
+            render();
+        }).catch(()=>{$("#diffStatus").textContent="Could not parse selected JSON file."});
+        return;
+    }
+    if(b.id==="resetLocalDiff"){customDiff=null;diffBeforeFile=null;diffAfterFile=null;render();return}
+    if(b.id==="rpPrefill"){
+        rpState.rationale=buildReviewSummaryText();
+        $("#rpRationale").value=rpState.rationale;
+        $("#rpCommand").textContent=buildReviewCommand();
+        $("#rpStatus").textContent="Summary inserted.";return;
+    }
+    if(b.id==="rpCopy"){
+        const txt=buildReviewCommand();
+        if(navigator.clipboard?.writeText){
+            navigator.clipboard.writeText(txt).then(()=>{$("#rpStatus").textContent="Command copied to clipboard."}).catch(()=>{$("#rpStatus").textContent="Select and copy from the box below."});
+        }else{$("#rpStatus").textContent="Select and copy from the box below.";}
+        return;
+    }
+    if(b.id==="rpDownloadMd"||b.id==="rpDownloadJson"){
+        const isMd=b.id==="rpDownloadMd";
+        const content=isMd?buildReviewPacketMarkdown():JSON.stringify(buildReviewPacketObject(),null,2);
+        const a=document.createElement("a");
+        a.href=URL.createObjectURL(new Blob([content],{type:isMd?"text/markdown":"application/json"}));
+        a.download=(rpState.runId||"review")+"-review-packet."+(isMd?"md":"json");
+        a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+        $("#rpStatus").textContent="Draft review packet downloaded.";return;
+    }
+    if(d.qcat!==undefined){qCategory=d.qcat===qCategory?"":d.qcat;render();return}
+    if(b.id==="qDownload"&&data.quality){
+        const a=document.createElement("a");
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(data.quality,null,2)],{type:"application/json"}));
+        a.download="quality-report.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);return;
+    }
+    if(b.id==="cdDownload"&&data.codesign){
+        const a=document.createElement("a");
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(data.codesign,null,2)],{type:"application/json"}));
+        a.download="codesign-report.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);return;
+    }
+    if(d.product||d.mode||d.export){variantAction(d);return}
+    if(d.flow){layer="";kind="";query=d.flow;render();return}
+    if(d.id)inspect(d.id);
+    if(d.focus!==undefined){focusNode=d.focus===focusNode?"":d.focus;render();return}
+    if(d.close!==undefined)dialog.close();
+    if(d.page){
+        dialog.close();page=d.page;layer=d.layer||"";kind=d.kind||"";selected=d.req||d.object||"";query="";
+        focusNode=page==="Verification"?selected:"";
+        render();window.scrollTo(0,0);
+    }
+});
+document.addEventListener("change",({target:t})=>{
+    if(t.id==="gAlloc"){graphAlloc=t.checked;render();return}
+    if(t.id==="gDeploy"){graphDeploy=t.checked;render();return}
+    if(t.id==="gVerify"){graphVerify=t.checked;render();return}
+    if(t.id==="diffBeforeInput"){diffBeforeFile=t.files[0]||null;return}
+    if(t.id==="diffAfterInput"){diffAfterFile=t.files[0]||null;return}
+    if(t.id==="rpOutcome"){rpState.outcome=t.value;$("#rpCommand").textContent=buildReviewCommand();return}
+});
+document.addEventListener("input",({target:t})=>{
+    if(t.id==="gReq"){graphReq=t.value;graphSelected="";render();return}
+    if(t.id==="gSearch"){graphSearch=t.value;render();return}
+    if(t.id==="qSeverity"){qSeverity=t.value;render();return}
+    if(t.id==="qSearch"){qSearch=t.value;render();return}
+    if(t.id==="diffLayer"){diffLayer=t.value;render();return}
+    if(t.id==="diffKind"){diffKind=t.value;render();return}
+    if(t.id==="diffQuery"){diffQuery=t.value;render();return}
+    if(t.id==="rpRunId"){rpState.runId=t.value;$("#rpCommand").textContent=buildReviewCommand();return}
+    if(t.id==="rpReviewer"){rpState.reviewer=t.value;$("#rpCommand").textContent=buildReviewCommand();return}
+    if(t.id==="rpNative"){rpState.nativePath=t.value;$("#rpCommand").textContent=buildReviewCommand();return}
+    if(t.id==="rpRationale"){rpState.rationale=t.value;$("#rpCommand").textContent=buildReviewCommand();return}
+    if(t.id==="req"){selected=t.value;render();return}
+    if(t.id==="object"){selected=t.value;focusNode="";render();return}
+    if(t.id==="layer")layer=t.value;
+    else if(t.id==="kind")kind=t.value;
+    else if(t.id==="search")query=t.value;
+    else return;
+    results();
+});
+$("#draft").addEventListener("submit",event=>{
+    event.preventDefault();
+    const {key,locator,statement,kind,requirement,criteria}=Object.fromEntries(new FormData(event.target));
+    const source="SRC-"+key, need="NEED-"+key, req="REQ-"+key;
+    const checks=[...new Set(criteria.split("\n").map(t=>t.trim()).filter(Boolean))];
+    const notice=$("#notice");
+    if([source,need,req].some(i=>records.has(i))){notice.textContent="This ID is already in use.";return}
+    if(!statement.trim()||!locator.trim()||Boolean(requirement.trim())!==Boolean(checks.length)){
+        notice.textContent="Enter the source and statement. Provide both requirement and criteria or leave both blank.";return;
+    }
+    const draft=structuredClone(evidence);
+    draft.sources.push({id:source,kind,status:"draft",locator,excerpt:statement});
+    draft.needs.push({id:need,status:"draft",statement,source_ids:[source],assumption_ids:[]});
+    if(checks.length)draft.requirements.push({id:req,status:"draft",statement:requirement,source_ids:[source],need_ids:[need],assumption_ids:[],acceptance_criteria:checks});
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(draft,null,2)],{type:"application/json"}));
+    a.download=need+".json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    notice.textContent="Suggested Codex request — Validate needs/"+a.download+(data.workcopy?" against workcopy "+data.workcopy:" against the reference")+
+        ". Review "+need+" and ask about unresolved scope and verification criteria. Follow workflows/needs-to-architecture.md. Stop before model changes.";
+});
+window.addEventListener("resize",()=>{if(page==="Graph")fitGraph()});
+document.addEventListener("keydown",e=>{
+    const n=e.target.closest("[data-gnode]");
+    if(n&&["Enter"," "].includes(e.key)){
+        e.preventDefault();n.dispatchEvent(new MouseEvent("click",{bubbles:true}));
+        ($("#ginfo [data-propose]")||$("#ginfo button"))?.focus();
+    }
+});
+if(data.workbench){
+    document.body.classList.add("local-review");
+    $(".brand span").textContent="Review & Proposal Workbench";
+    $("#modeLabel").textContent="Local preview service";
+    page="Graph";
+}
+render();
+</script></body></html>

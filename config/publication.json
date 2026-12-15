@@ -1,0 +1,27 @@
+{
+  "github_repository": "https://github.com/modelharness/seh",
+  "visibility": "public",
+  "starter_project": {
+    "name": "Generic System",
+    "entrypoint": "model/Generic System/Generic System.aird",
+    "manifest": "config/model-manifest.json",
+    "capella_version": "7.1.0",
+    "diagrams": 8,
+    "diagram_types": ["OAIB", "OAB", "SDFB", "SAB", "LDFB", "LAB", "PDFB", "PAB"],
+    "native_validation_status": "no_errors",
+    "native_validation_counts": {
+      "Error": 0,
+      "Warning": 34,
+      "Info": 0
+    }
+  },
+  "optional_examples": {
+    "ife": {
+      "path": "examples/ife",
+      "fetch_script": "scripts/fetch_ife_example.py",
+      "distribution": "Eclipse Capella 7.1.0.202606231255 (samples/IFE_samplemodel.zip, not tracked on main)",
+      "identified_license": "EPL-2.0 (Eclipse Foundation Content)"
+    }
+  },
+  "accepted_baseline": false
+}

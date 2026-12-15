@@ -1,0 +1,10 @@
+[reference_model]
+name = "Generic System"
+capella_version = "7.1.0"
+entrypoint = "model/Generic System/Generic System.aird"
+manifest = "config/model-manifest.json"
+policy = "reference_fixture"
+
+[workspace]
+work_directory = "work"
+reports_directory = "reports"

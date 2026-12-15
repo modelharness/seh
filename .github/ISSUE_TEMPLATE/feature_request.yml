@@ -1,0 +1,17 @@
+name: Feature request
+description: Propose a new MBSE capability, Arcadia operation, Explorer view, or governance feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Engineering problem or workflow need
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution (CLI / MCP / Explorer / Capella)
+    validations:
+      required: true

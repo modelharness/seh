@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plugin>
+  <extension point="org.polarsys.capella.core.commandline.core.commandline">
+    <CommandlineExtension class="seh.diagrams.Diagrams" id="seh.diagrams"/>
+  </extension>
+</plugin>

@@ -1,0 +1,29 @@
+# {{ document.title }}
+
+Document {{ document.document_id }} | Revision {{ document.revision }} | DRAFT
+
+{% for block in document.front %}{{ block.text }}
+
+{% endfor %}## Contents
+
+{% for section in document.sections %}- [{{ section.title }}](#{{ section.id }})
+{% for block in section.blocks if block.kind == 'subheading' and block.get('id') %}  - [{{ block.text }}](#{{ block.id }})
+{% endfor %}
+{% endfor %}
+{% for section in document.sections %}<a id="{{ section.id }}"></a>
+## {{ section.title }}
+
+{% for block in section.blocks %}{% if block.kind == 'paragraph' %}{{ block.text }}
+{% elif block.kind == 'subheading' %}{% if block.get('id') %}<a id="{{ block.id }}"></a>
+{% endif %}### {{ block.text }}
+{% elif block.kind == 'requirement_heading' %}#### {{ block.text }}
+{% elif block.kind == 'table' %}| {{ block.headers | map('cell') | join(' | ') }} |
+| {{ block.headers | map('dash') | join(' | ') }} |
+{% for row in block.rows %}| {{ row | map('cell') | join(' | ') }} |
+{% endfor %}{% elif block.kind == 'figure' %}{% if figures[block.figure_id].status == 'disabled_by_profile' %}Figure unavailable or disabled; relationships remain in tables and JSON.
+{% else %}{% for key in [block.figure_id] + figures[block.figure_id].get('continuations',[]) %}![{{ block.caption }}]({{ figures[key].png }})
+
+{{ block.caption }}
+{% endfor %}{% endif %}
+{% endif %}
+{% endfor %}{% endfor %}

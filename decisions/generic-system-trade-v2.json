@@ -1,0 +1,149 @@
+{
+  "schema_version": 2,
+  "budget_digest": "31e8c7ee7ad2da725bc2283656238be9455baa21aeb91fda7b51190e570f0117",
+  "basis": "Illustrative v2 parametric trade study over Generic System architectures (3 base configs x 2 energy packs x 2 enclosures = 12 candidates).",
+  "base_attributes": {
+    "Baseline": {
+      "unit_cost_usd": 480.0
+    },
+    "LowPower": {
+      "unit_cost_usd": 390.0
+    },
+    "HighThroughput": {
+      "unit_cost_usd": 670.0
+    }
+  },
+  "upgrade_axes": [
+    {
+      "id": "energy_pack",
+      "label": "Energy pack",
+      "options": [
+        {
+          "id": "std_pack",
+          "deltas": {}
+        },
+        {
+          "id": "ext_pack",
+          "deltas": {
+            "fields.energy_wh": 40.0,
+            "fields.mass_kg": 0.35,
+            "attributes.unit_cost_usd": 85.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "enclosure",
+      "label": "Enclosure",
+      "options": [
+        {
+          "id": "std_case",
+          "deltas": {}
+        },
+        {
+          "id": "light_case",
+          "deltas": {
+            "fields.mass_kg": -0.25,
+            "attributes.unit_cost_usd": 65.0
+          }
+        }
+      ]
+    }
+  ],
+  "score_criteria": {
+    "unit_cost_usd": {
+      "label": "Unit cost (USD)",
+      "source": "attribute:unit_cost_usd",
+      "direction": "min",
+      "bounds": [
+        350,
+        850
+      ]
+    },
+    "endurance_h": {
+      "label": "Endurance (h)",
+      "source": "metric:endurance_h",
+      "direction": "max",
+      "bounds": [
+        8,
+        22
+      ]
+    },
+    "peak_latency_ms": {
+      "label": "Peak latency (ms)",
+      "source": "metric:peak_latency_ms",
+      "direction": "min",
+      "bounds": [
+        10,
+        40
+      ]
+    },
+    "mass_kg": {
+      "label": "System mass (kg)",
+      "source": "metric:mass_kg",
+      "direction": "min",
+      "bounds": [
+        1.5,
+        3.5
+      ]
+    }
+  },
+  "profiles": {
+    "Balanced": {
+      "weights": {
+        "unit_cost_usd": 25,
+        "endurance_h": 30,
+        "peak_latency_ms": 25,
+        "mass_kg": 20
+      },
+      "required_providers": [],
+      "ceilings": {
+        "unit_cost_usd": 720.0
+      },
+      "floors": {
+        "endurance_h": 10.0
+      }
+    },
+    "MaxEndurance": {
+      "weights": {
+        "unit_cost_usd": 10,
+        "endurance_h": 55,
+        "peak_latency_ms": 15,
+        "mass_kg": 20
+      },
+      "required_providers": [],
+      "ceilings": {
+        "mass_kg": 3.0
+      },
+      "floors": {
+        "endurance_h": 14.0
+      }
+    },
+    "LowLatency": {
+      "weights": {
+        "unit_cost_usd": 15,
+        "endurance_h": 20,
+        "peak_latency_ms": 55,
+        "mass_kg": 10
+      },
+      "required_providers": [],
+      "ceilings": {
+        "peak_latency_ms": 20.0
+      },
+      "floors": {}
+    },
+    "LowCost": {
+      "weights": {
+        "unit_cost_usd": 60,
+        "endurance_h": 15,
+        "peak_latency_ms": 10,
+        "mass_kg": 15
+      },
+      "required_providers": [],
+      "ceilings": {
+        "unit_cost_usd": 520.0
+      },
+      "floors": {}
+    }
+  }
+}

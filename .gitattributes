@@ -1,0 +1,14 @@
+# Preserve native model bytes; avoid implicit newline changes.
+.project -text
+*.prefs -text
+*.capella -text
+*.aird -text
+*.afm -text
+*.capellafragment -text
+*.airdfragment -text
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.sh text eol=lf

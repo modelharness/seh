@@ -1,0 +1,51 @@
+# Python environments and generated files
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+build/
+dist/
+*.egg-info/
+
+# Local model copies and generated reports
+/work/*
+!/work/.gitkeep
+!/work/examples/
+/work/examples/*
+!/work/examples/.gitkeep
+/reports/*
+!/reports/.gitkeep
+/examples/*/work/
+/examples/*/reports/
+/examples/ife/model/
+/examples/ife/config/
+/examples/ife/runs/
+/examples/ife/needs/
+/examples/ife/proposals/
+/examples/ife/decisions/
+/examples/hearing-aid/
+
+# Eclipse workspace state (keep model project .project files)
+/.project
+/.classpath
+.metadata/
+*.lck
+*.lockfile
+
+# Local credentials and OS files
+.env
+.env.*
+!.env.example
+Thumbs.db
+.DS_Store
+
+# Isolated reporting binaries and downloads
+.tools/
+
+# Machine-local Capella workspace binding
+**/config/working-model.json

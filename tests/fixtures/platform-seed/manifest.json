@@ -1,0 +1,10 @@
+{
+  "files": {
+    ".project": "29d695c56a331aa444d267798374280b18c56908f427a992062544750586ffc9",
+    ".settings/org.eclipse.core.resources.prefs": "1a5b17d8a429f89e30d0d5fc6e12e81d37ea8f6f3f4a206383f4af8564292ac0",
+    "Platform.afm": "5e322129c9e0ce988e80473a66be0e7998ac037ecf8915a784be7b67073e8de5",
+    "Platform.aird": "5a96167f7f2dd0584480c5f77cddcfa723d322a59051e5f7fc9140e82d229da6",
+    "Platform.capella": "b2247590112f3860acab516fb1c91753c7b1c1ff89e18a0df8aa3eea155a4659"
+  },
+  "provenance": "Derived from the manifest-verified empty reporting fixture with SEH init-project, py-capellambse and Capella 7.1.0 Sirius. No diagrams or user architecture."
+}

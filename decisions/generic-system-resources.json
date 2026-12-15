@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "basis": "Illustrative starter HW/SW co-design study for Generic System. All demands, capacities, rates and latencies are template assumptions bound to explicit Capella PA UUIDs; replace them with measured or vendor data.",
+  "model_name": "Generic System",
+  "resources": {
+    "cpu_pct": {"label": "CPU load", "unit": "%"},
+    "ram_mib": {"label": "RAM", "unit": "MiB"},
+    "power_w": {"label": "Power", "unit": "W"}
+  },
+  "default_reserve_pct": 20,
+  "function_demands": {
+    "4769d9ec-54d1-5f86-9c6c-50748ca9439a": {
+      "name": "Physical Function 1",
+      "demand": {"cpu_pct": 35, "ram_mib": 96, "power_w": 2.5},
+      "wcet_ms": 4.0
+    },
+    "355ca376-8b2e-59f3-8120-a89f406357b9": {
+      "name": "Physical Function 2",
+      "demand": {"cpu_pct": 55, "ram_mib": 192, "power_w": 4.0},
+      "wcet_ms": 9.0
+    },
+    "6976674c-61ab-53a4-95d6-113d44aeeb11": {
+      "name": "Physical Function 3",
+      "demand": {"cpu_pct": 25, "ram_mib": 64, "power_w": 1.8},
+      "wcet_ms": 3.0
+    }
+  },
+  "node_capacities": {
+    "53d77a6d-752f-54a2-8e05-36be25721b1f": {
+      "name": "Physical Node 1",
+      "capacity": {"cpu_pct": 100, "ram_mib": 512, "power_w": 6.0}
+    },
+    "590216ea-5688-55f8-b65b-dda6e108defd": {
+      "name": "Physical Node 2",
+      "capacity": {"cpu_pct": 100, "ram_mib": 512, "power_w": 8.0}
+    },
+    "86b5ddda-e240-5f01-83b5-a1ada796434c": {
+      "name": "Physical Node 3",
+      "capacity": {"cpu_pct": 100, "ram_mib": 256, "power_w": 4.0}
+    }
+  },
+  "exchange_item_rates_kbps": {
+    "91723068-bc7f-5836-a1db-2efce044f4b0": 2000,
+    "837d4f3d-36f1-5f78-a107-42a013546278": 500,
+    "f00d8671-9371-5412-88f7-acb65ce2dab1": 800
+  },
+  "link_properties": {
+    "6379b7df-aa4c-51ae-b649-b72fd4199804": {
+      "name": "Physical Link 1",
+      "bandwidth_kbps": 10000,
+      "latency_ms": 1.0
+    },
+    "695b9e66-c9a5-5768-94d8-da0606984952": {
+      "name": "Physical Link 2",
+      "bandwidth_kbps": 5000,
+      "latency_ms": 1.5
+    }
+  },
+  "latency_chains": {
+    "CHAIN-001": {
+      "label": "End-to-end function chain (PF1 -> PF2 -> PF3)",
+      "functions": [
+        "4769d9ec-54d1-5f86-9c6c-50748ca9439a",
+        "355ca376-8b2e-59f3-8120-a89f406357b9",
+        "6976674c-61ab-53a4-95d6-113d44aeeb11"
+      ],
+      "deadline_ms": 25,
+      "requirement_ids": ["REQ-001", "REQ-002", "REQ-003"]
+    }
+  }
+}
