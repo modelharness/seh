@@ -303,9 +303,13 @@ def verify_outcomes(model, outcomes):
 def apply_change(root, records, proposal, destination, workcopy=None, allow_draft=False, *, standalone=False):
     if not allow_draft:
         raise InspectionError("M4 creates experimental workcopies only; use --allow-draft after reviewing the proposal")
-    from .backends import backend_for_project
+    from .backends import backend_for_project, load_federated_bundle, verify_frozen_bundle, verify_proposal_federation
 
     cfg, backend = backend_for_project(root, require_reference=workcopy is None)
+    frozen_bundle = load_federated_bundle(root, workcopy=workcopy, records=records)
+    fed_check = verify_proposal_federation(root, proposal, workcopy=workcopy, records=records, bundle=frozen_bundle)
+    if not fed_check["passed"]:
+        raise InspectionError("; ".join(fed_check["errors"]))
     if cfg.backend != "capella":
         if cfg.backend == "sysmlv2":
             from .backends.sysmlv2.writer import apply_sysmlv2_proposal
@@ -503,6 +507,12 @@ def apply_change(root, records, proposal, destination, workcopy=None, allow_draf
         write_json(stage / "evidence.json", records)
         if hashes(source) != before_hashes:
             raise InspectionError("Source changed during application; result not published")
+        if frozen_bundle.config.subsystems and not proposal.get("root_only_scope"):
+            post_fed = verify_frozen_bundle(root, frozen_bundle, workcopy=workcopy, records=records)
+            if not post_fed["passed"]:
+                raise InspectionError(
+                    "Federated inputs changed during staging (" + ", ".join(post_fed["changed_inputs"]) + "); result not published"
+                )
         stage.rename(target)
     return receipt
 

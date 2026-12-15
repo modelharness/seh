@@ -608,3 +608,314 @@ def test_sys13_bidirectional_impact_cli_and_explorer_accessible_table(tmp_path: 
         assert chk.returncode == 0, f"Explorer JS syntax error: {chk.stderr}"
     else:
         assert sys.version_info >= (3, 13)
+
+
+def _find_headless_browser() -> str | None:
+    for candidate in (
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        shutil.which("chromium"),
+        shutil.which("google-chrome"),
+        shutil.which("msedge"),
+    ):
+        if candidate and Path(candidate).is_file():
+            return str(candidate)
+    return None
+
+
+def _render_dom_headless(browser: str, html_path: Path, fragment: str, tmp_path: Path) -> str:
+    ud = tmp_path / f"browser-profile-{fragment.lower()}"
+    ud.mkdir(parents=True, exist_ok=True)
+    uri = html_path.resolve().as_uri() + f"#{fragment}"
+    res = subprocess.run(
+        [browser, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={ud}", "--dump-dom", uri],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, f"Headless browser render failed: {res.stderr}"
+    return res.stdout
+
+
+def test_r1_unit_invariance_mode_isolation_order_invariance_and_required_coverage(tmp_path: Path) -> None:
+    """R1: Equivalent units (s/ms/us) preserve decisions; undeclared mode & order reversal & dropped steps cannot false-pass."""
+    import copy
+
+    from seh.backends import load_federated_bundle
+
+    proj = _stage_core_federated_project(tmp_path, step2_us=4800)  # 6.5 ms -> 10.5 ms (-0.5 ms failure!)
+    study = json.loads((proj / "config/study.json").read_text(encoding="utf-8"))
+    mapping = json.loads((proj / "config/mapping.json").read_text(encoding="utf-8"))
+    variants = json.loads((proj / "config/variants.json").read_text(encoding="utf-8"))
+    records = json.loads((proj / "needs/generic-system.json").read_text(encoding="utf-8"))
+    bundle = load_federated_bundle(proj, records=records)
+
+    # 1. Unit invariance: target_unit in ("ms", "s", "us") MUST all store 6.5 ms -> 10.5 ms failure!
+    results_by_unit = {}
+    for unit in ("ms", "s", "us"):
+        m = copy.deepcopy(mapping)
+        m["mappings"][0]["target_unit"] = unit
+        r = federation_budgets.evaluate_federated_codesign(bundle, study, m, variants_spec=variants)
+        results_by_unit[unit] = r
+        assert r["passed"] is False
+        assert r["codesign"]["chains"]["DNN-CHAIN"]["total_ms"] == pytest.approx(10.5)
+        assert r["codesign"]["chains"]["DNN-CHAIN"]["slack_ms"] == pytest.approx(-0.5)
+        assert r["codesign"]["chains"]["DNN-CHAIN"]["status"] == "missed"
+        lat_entry = next(x for x in r["contributions"] if x["id"] == "map-fn2-latency")
+        assert lat_entry["canonical_value"] == pytest.approx(6.5)
+        assert lat_entry["canonical_unit"] == "ms"
+
+    # 2. Mapping order invariance (reversing mappings + contributions yields identical results!)
+    m_rev = copy.deepcopy(mapping)
+    m_rev["mappings"].reverse()
+    for entry in m_rev["mappings"]:
+        entry["contributions"].reverse()
+    r_fwd = results_by_unit["ms"]
+    r_rev = federation_budgets.evaluate_federated_codesign(bundle, study, m_rev, variants_spec=variants)
+    assert r_rev["passed"] == r_fwd["passed"]
+    assert r_rev["codesign"]["chains"]["DNN-CHAIN"]["total_ms"] == pytest.approx(
+        r_fwd["codesign"]["chains"]["DNN-CHAIN"]["total_ms"]
+    )
+    assert r_rev["mode_node_loads"] == r_fwd["mode_node_loads"]
+
+    # 3. Undeclared mode ('OFF') MUST be rejected identically in forward AND reversed order!
+    m_off = copy.deepcopy(mapping)
+    extra = copy.deepcopy(m_off["mappings"][0])
+    extra.update(id="map-extra-off", mode="OFF", contributions=extra["contributions"][:1])
+    m_off["mappings"].append(extra)
+    m_off_rev = copy.deepcopy(m_off)
+    m_off_rev["mappings"].reverse()
+    r_off = federation_budgets.evaluate_federated_codesign(bundle, study, m_off, variants_spec=variants)
+    r_off_rev = federation_budgets.evaluate_federated_codesign(bundle, study, m_off_rev, variants_spec=variants)
+    for res in (r_off, r_off_rev):
+        assert res["passed"] is False
+        assert res["indeterminate"] is True
+        assert any(f["code"] == "FB-008" for f in res["indeterminate_findings"])
+        assert res["codesign"]["chains"]["DNN-CHAIN"]["total_ms"] is None
+
+    # 4. Dropping one contributor (without-net) or dropping whole timing mapping (without-map) -> indeterminate!
+    m_no_step2 = copy.deepcopy(mapping)
+    m_no_step2["mappings"][0]["contributions"] = [
+        c for c in m_no_step2["mappings"][0]["contributions"] if c["element_id"] != "sub-act-step2"
+    ]
+    r_no_step2 = federation_budgets.evaluate_federated_codesign(bundle, study, m_no_step2, variants_spec=variants)
+    assert r_no_step2["passed"] is False
+    assert r_no_step2["indeterminate"] is True
+    assert any(f["code"] == "FB-009" for f in r_no_step2["indeterminate_findings"])
+    assert r_no_step2["codesign"]["chains"]["DNN-CHAIN"]["total_ms"] is None
+
+    m_no_lat = copy.deepcopy(mapping)
+    m_no_lat["mappings"] = [x for x in m_no_lat["mappings"] if x["id"] != "map-fn2-latency"]
+    r_no_lat = federation_budgets.evaluate_federated_codesign(bundle, study, m_no_lat, variants_spec=variants)
+    assert r_no_lat["passed"] is False
+    assert r_no_lat["indeterminate"] is True
+    assert r_no_lat["codesign"]["chains"]["DNN-CHAIN"]["total_ms"] is None
+
+    # 5. Intentional partial study allowed ONLY with coverage_mode='partial', labeling unrefined baselines explicitly!
+    r_partial = federation_budgets.evaluate_federated_codesign(
+        bundle, study, m_no_lat, variants_spec=variants, coverage_mode="partial"
+    )
+    assert r_partial["partial_coverage"] is True
+    assert r_partial["function_sources"][FN_2] == "baseline_estimate_unrefined"
+
+
+def test_r2_binding_federation_digest_and_multi_product_reconciliation(tmp_path: Path) -> None:
+    """R2: Federated proposals require binding federation_digest (unless root_only_scope); analysis_digest binds budget & checks all products."""
+    import copy
+
+    from seh import changes, evidence, workflow
+    from seh.backends import load_federated_bundle
+
+    proj = _stage_core_federated_project(tmp_path)
+    records = json.loads((proj / "needs/generic-system.json").read_text(encoding="utf-8"))
+    bundle = load_federated_bundle(proj, records=records)
+
+    base_proposal = {
+        "schema_version": 1,
+        "id": "PROP-R2-CHECK",
+        "status": "draft",
+        "review_required": True,
+        "base_digest": bundle.model_digest,
+        "evidence_digest": evidence.digest(records),
+        "requirement_ids": ["REQ-002"],
+        "operation_requirements": {"OP-1": ["REQ-002"]},
+        "affected_ids": [FN_2],
+        "rationale": "Test R2 federation digest enforcement",
+        "expected_checks": ["Check rename"],
+        "operations": [
+            {
+                "id": "OP-1",
+                "action": "rename_function",
+                "function_id": FN_2,
+                "expected_name": "Physical Function 2",
+                "name": "Physical Function 2 Renamed",
+            }
+        ],
+    }
+
+    # Proposal schema MUST accept federation_digest and root_only_scope!
+    assert evidence.schema_errors({**base_proposal, "federation_digest": bundle.federation_digest}, "proposal") == []
+    assert evidence.schema_errors({**base_proposal, "root_only_scope": True}, "proposal") == []
+
+    # 1. Omitting federation_digest on federated project MUST fail workflow.run & changes.apply_change!
+    r_omit = workflow.run(proj, "r2-omit", "omit digest", records, base_proposal)
+    assert r_omit["passed"] is False
+    assert r_omit["status"] == "failed"
+    with pytest.raises(InspectionError, match="federation_digest"):
+        changes.apply_change(proj, records, base_proposal, "r2-omit-direct", allow_draft=True)
+
+    # 2. Mismatched federation_digest MUST fail!
+    p_bad = {**base_proposal, "id": "PROP-R2-BAD", "federation_digest": "0" * 64}
+    r_bad = workflow.run(proj, "r2-bad", "wrong digest", records, p_bad)
+    assert r_bad["passed"] is False
+
+    # 3. Matching federation_digest MUST succeed!
+    p_ok = {**base_proposal, "id": "PROP-R2-OK", "federation_digest": bundle.federation_digest}
+    r_ok = workflow.run(proj, "r2-ok", "valid digest", records, p_ok, destination="r2-ok-wc", allow_draft=True)
+    assert r_ok["passed"] is True
+    assert r_ok["status"] == "experiment_applied"
+
+    # 4. Dependency changed AFTER review MUST reject the previously valid proposal!
+    sysml_file = proj / "subsystems/compute_core/compute_core.sysml"
+    sysml_file.write_text(sysml_file.read_text(encoding="utf-8").replace("2300 [us]", "2400 [us]"), encoding="utf-8")
+    r_stale = workflow.run(proj, "r2-stale", "after dep drift", records, p_ok, destination="r2-stale-wc", allow_draft=True)
+    assert r_stale["passed"] is False
+    assert not (proj / "work/r2-stale-wc").exists()
+
+    # 5. Explicit root_only_scope=True allows intentional root-only work even after subsystem change
+    p_root = {**base_proposal, "id": "PROP-R2-ROOT", "root_only_scope": True}
+    r_root = workflow.run(proj, "r2-root", "root only", records, p_root)
+    assert r_root["passed"] is True
+    assert r_root["root_only_scope"] is True
+
+    # 6. Multi-product & non-hearing-aid chain reconciliation + analysis_digest sensitivity to budget-only edits!
+    study = json.loads((proj / "config/study.json").read_text(encoding="utf-8"))
+    study["latency_chains"]["CRUISE-CTRL-CHAIN"] = {
+        "label": "Automotive Cruise Control",
+        "functions": [FN_1, FN_2, FN_3],
+        "deadline_ms": 10.0,
+        "requirement_ids": ["REQ-002"],
+    }
+    mapping = json.loads((proj / "config/mapping.json").read_text(encoding="utf-8"))
+    mapping["declared_modes"] = ["Cruise"]
+    mapping["mode_chains"] = {"Cruise": "CRUISE-CTRL-CHAIN"}
+    for entry in mapping["mappings"]:
+        entry["mode"] = "Cruise"
+    budget_a = {
+        "schema_version": 2,
+        "products": {
+            "TrimA": {"modes": {"Cruise": {"latency_ms": 8.1}}},
+            "TrimB": {"modes": {"Cruise": {"latency_ms": 8.1}}},
+        },
+    }
+    budget_b = copy.deepcopy(budget_a)
+    budget_b["products"]["TrimB"]["modes"]["Cruise"]["latency_ms"] = 99.0
+    fresh_bundle = load_federated_bundle(proj, records=records)
+    rep_a = federation_budgets.evaluate_federated_codesign(fresh_bundle, study, mapping, budget_spec=budget_a)
+    rep_b = federation_budgets.evaluate_federated_codesign(fresh_bundle, study, mapping, budget_spec=budget_b)
+    assert rep_a["analysis_digest"] != rep_b["analysis_digest"]
+    by_prod = {row["product"]: row for row in rep_b["reconciliation"]}
+    assert by_prod["TrimA"]["status"] == "reconciled"
+    assert by_prod["TrimB"]["status"] == "disagreement"
+    assert by_prod["TrimB"]["chain"] == "CRUISE-CTRL-CHAIN"
+
+
+def test_r3_r5_r7_explorer_blocked_strict_impact_separation_and_real_browser_render(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R3 + R5 + R7: Explorer --strict fails on blocked contracts, R5 separates unknown vs violated & full reverse paths, real headless Edge renders DOM."""
+    # 1. R3: Incompatible contract under `seh explore --strict` MUST exit 1, passed=False, worst_slack_ms=None, rendered=True!
+    proj_blk = _stage_core_federated_project(tmp_path / "blk", incompatible_item=True)
+    rc_blk = cli.main(
+        [
+            "explore",
+            "--project-root",
+            str(proj_blk),
+            "--records",
+            "needs/generic-system.json",
+            "--resources",
+            "config/study.json",
+            "--mapping",
+            "config/mapping.json",
+            "--strict",
+            "--output",
+            "reports/blocked-exp",
+            "--json",
+        ]
+    )
+    assert rc_blk == 1
+    blk_out = json.loads(capsys.readouterr().out)
+    assert blk_out["passed"] is False
+    assert blk_out["rendered"] is True
+    assert blk_out["engineering_assessment"] == "blocked"
+    assert blk_out["federation_status"] == "blocked"
+    assert blk_out["codesign_errors"] >= 1
+    assert blk_out["codesign_worst_slack_ms"] is None
+    assert blk_out["quality_score"] < 100
+    arch_blk = json.loads((proj_blk / "reports/blocked-exp/architecture.json").read_text(encoding="utf-8"))
+    assert arch_blk["codesign"]["blocked"] is True
+    assert arch_blk["codesign"]["chains"] == {}
+
+    # 2. R5: Missing timing puts arbitrary requirement ID into indeterminate_requirements (NOT violated!) with partial_result=True
+    proj_miss = _stage_core_federated_project(tmp_path / "miss", step2_us=None)
+    imp_miss = federation_impact.analyze_federated_impact(
+        proj_miss,
+        "sub-act-step2",
+        study_path=Path("config/study.json"),
+        mapping_path=Path("config/mapping.json"),
+        records_path=Path("needs/generic-system.json"),
+        variants_path=Path("config/variants.json"),
+    )
+    assert imp_miss["violated_requirements"] == {}
+    assert "REQ-002" in imp_miss["indeterminate_requirements"]
+    assert imp_miss["partial_result"] is True
+
+    # 3. R5: Forward AND reverse complete witness paths + common function affecting all modes
+    proj_slow = _stage_core_federated_project(tmp_path / "slow", step2_us=4800)
+    imp_fwd = federation_impact.analyze_federated_impact(
+        proj_slow,
+        "sub-act-step2",
+        study_path=Path("config/study.json"),
+        mapping_path=Path("config/mapping.json"),
+        records_path=Path("needs/generic-system.json"),
+        variants_path=Path("config/variants.json"),
+    )
+    fwd_kinds = {w["target_kind"] for w in imp_fwd["witness_paths"]}
+    assert {"system_function", "latency_chain", "requirement", "acceptance_criterion", "product_variant"} <= fwd_kinds
+
+    imp_rev = federation_impact.analyze_federated_impact(
+        proj_slow,
+        FN_2,
+        study_path=Path("config/study.json"),
+        mapping_path=Path("config/mapping.json"),
+        records_path=Path("needs/generic-system.json"),
+        variants_path=Path("config/variants.json"),
+    )
+    rev_kinds = {w["target_kind"] for w in imp_rev["witness_paths"]}
+    assert {"subsystem_contributor", "latency_chain", "requirement", "acceptance_criterion", "product_variant"} <= rev_kinds
+
+    # Common function affects EVERY product and EVERY enabled mode!
+    var_common = json.loads((proj_slow / "config/variants.json").read_text(encoding="utf-8"))
+    var_common["common"] = [FN_1]
+    (proj_slow / "config/variants-common.json").write_text(json.dumps(var_common), encoding="utf-8")
+    imp_common = federation_impact.analyze_federated_impact(
+        proj_slow,
+        FN_1,
+        study_path=Path("config/study.json"),
+        mapping_path=Path("config/mapping.json"),
+        records_path=Path("needs/generic-system.json"),
+        variants_path=Path("config/variants-common.json"),
+    )
+    assert {v["variant_id"] for v in imp_common["affected_variants"]} == {"Essential", "Neural", "Flex"}
+    assert all(v["retained_unaffected_modes"] == [] for v in imp_common["affected_variants"])
+
+    # 4. R7: Real headless browser DOM check (when Chrome/Edge is available on the host!)
+    browser = _find_headless_browser()
+    if browser:
+        dom_blk = _render_dom_headless(browser, proj_blk / "reports/blocked-exp/index.html", "Federation", tmp_path)
+        assert "ENGINEERING ASSESSMENT: BLOCKED" in dom_blk
+        assert "Quarantined boundary contracts" in dom_blk
+        assert '<th scope="col">' in dom_blk
+

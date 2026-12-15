@@ -19,6 +19,13 @@
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
+    "federation_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "root_only_scope": {
+      "type": "boolean"
+    },
     "requirement_ids": {
       "type": "array",
       "items": {

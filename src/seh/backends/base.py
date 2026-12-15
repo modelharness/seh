@@ -379,7 +379,13 @@ def load_federated_bundle(
     )
 
 
-def verify_frozen_bundle(root: Path, bundle: FederatedBundle, *, workcopy: str | None = None) -> dict[str, Any]:
+def verify_frozen_bundle(
+    root: Path,
+    bundle: FederatedBundle,
+    *,
+    workcopy: str | None = None,
+    records: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Re-verify that no root model, mounted subsystem, or boundary contract drifted since freeze (INT-01)."""
     root = root.resolve()
     changed_files: list[str] = []
@@ -387,7 +393,7 @@ def verify_frozen_bundle(root: Path, bundle: FederatedBundle, *, workcopy: str |
         fpath = inside(root, rel)
         if not fpath.is_file() or _sha256_file(fpath) != expected_sha:
             changed_files.append(rel)
-    fresh = load_federated_bundle(root, workcopy=workcopy)
+    fresh = load_federated_bundle(root, workcopy=workcopy, records=records)
     changed_inputs: list[str] = []
     if fresh.model_digest != bundle.model_digest:
         changed_inputs.append("root_model")
@@ -404,6 +410,51 @@ def verify_frozen_bundle(root: Path, bundle: FederatedBundle, *, workcopy: str |
         "actual_federation_digest": fresh.federation_digest,
         "changed_files": changed_files,
         "changed_inputs": changed_inputs,
+    }
+
+
+def verify_proposal_federation(
+    root: Path,
+    proposal: dict[str, Any],
+    *,
+    workcopy: str | None = None,
+    records: dict[str, Any] | None = None,
+    bundle: FederatedBundle | None = None,
+) -> dict[str, Any]:
+    """Enforce binding federation_digest and clean boundary contracts on federated projects (R2 / INT-01)."""
+    resolved_bundle = bundle or load_federated_bundle(root, workcopy=workcopy, records=records)
+    has_subsystems = bool(resolved_bundle.config.subsystems)
+    root_only = bool(proposal.get("root_only_scope") is True)
+    supplied = proposal.get("federation_digest")
+    errors: list[str] = []
+
+    if supplied is not None:
+        if not isinstance(supplied, str) or supplied != resolved_bundle.federation_digest:
+            errors.append(
+                f"Stale or mismatched proposal federation_digest: expected {resolved_bundle.federation_digest}, "
+                f"got {supplied!r}"
+            )
+    elif has_subsystems and not root_only:
+        errors.append(
+            "Federated project requires proposal.federation_digest matching the live federation_digest "
+            f"({resolved_bundle.federation_digest}), or explicit root_only_scope=true for root-only work."
+        )
+
+    if has_subsystems and not root_only and resolved_bundle.composed_graph.quarantined_bindings:
+        q_ids = ", ".join(q["binding_id"] for q in resolved_bundle.composed_graph.quarantined_bindings)
+        errors.append(
+            f"Federated boundary contract has quarantined binding(s) ({q_ids}); "
+            "resolve contract mismatches before planning or applying federated proposals."
+        )
+
+    return {
+        "passed": not errors,
+        "errors": errors,
+        "federated": has_subsystems,
+        "root_only_scope": root_only,
+        "expected_federation_digest": resolved_bundle.federation_digest,
+        "supplied_federation_digest": supplied,
+        "quarantined_bindings": list(resolved_bundle.composed_graph.quarantined_bindings),
     }
 
 

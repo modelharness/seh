@@ -1652,17 +1652,18 @@ function federationView(){
               </tr></thead><tbody>${chRows}</tbody></table></div>`;
         }
         if(be.reconciliation&&be.reconciliation.length){
-            const rRows=be.reconciliation.map(r=>`<tr><th scope="row">${esc(r.mode)}</th><td><code>${esc(r.chain)}</code></td><td>${bfmt(r.parametric_ms)} ms</td><td>${r.federated_graph_ms!=null?bfmt(r.federated_graph_ms)+" ms":"unknown"}</td><td>${r.delta_ms!=null?bfmt(r.delta_ms)+" ms":"—"}</td><td>${stTag(r.status)}</td></tr>`).join("");
+            const rRows=be.reconciliation.map(r=>`<tr><th scope="row">${esc(r.product||"—")}</th><td>${esc(r.mode)}</td><td><code>${esc(r.chain||"—")}</code></td><td>${bfmt(r.parametric_ms)} ms</td><td>${r.federated_graph_ms!=null?bfmt(r.federated_graph_ms)+" ms":"unknown"}</td><td>${r.delta_ms!=null?bfmt(r.delta_ms)+" ms":"—"}</td><td>${stTag(r.status)}</td></tr>`).join("");
             recHtml=`<h3>Graph vs. parametric reconciliation</h3>
               <div class="scroll"><table class="family"><thead><tr>
-                <th scope="col">Mode</th><th scope="col">Chain</th><th scope="col">Parametric</th><th scope="col">Federated Graph</th><th scope="col">Delta</th><th scope="col">Status</th>
+                <th scope="col">Product</th><th scope="col">Mode</th><th scope="col">Chain</th><th scope="col">Parametric</th><th scope="col">Federated Graph</th><th scope="col">Delta</th><th scope="col">Status</th>
               </tr></thead><tbody>${rRows}</tbody></table></div>`;
         }
     }
+    const indetRows=(be?.indeterminate_findings||[]).map(f=>`<tr><th scope="row"><code>${esc(f.code)}</code></th><td>${esc(f.mapping_id||f.binding_id||"—")}</td><td>${esc(f.message)}</td></tr>`).join("");
     let impHtml="";
     if(imp){
         const wpRows=(imp.witness_paths||[]).flatMap(wp=>wp.steps.map((st,i)=>`<tr>
-          <th scope="row">${i+1}</th>
+          <th scope="row">${esc(wp.target_kind||"target")}: ${esc(wp.target_id)} (#${i+1})</th>
           <td><code>${esc(st.from)}</code> (${esc(st.from_model)})</td>
           <td><code>${esc(st.relation_type)}</code> · ${esc(st.direction)}<br><small class="sub">${esc(st.provenance_kind)} · ${esc(st.relation_id)}</small></td>
           <td><code>${esc(st.to)}</code> (${esc(st.to_model)})</td></tr>`)).join("");
@@ -1671,11 +1672,15 @@ function federationView(){
           ...(imp.unaffected_variants||[]).map(v=>`<tr><th scope="row">${esc(v.variant_name)} (<code>${esc(v.variant_id)}</code>)</th><td><span class="qsev sev-info">unaffected</span></td><td>none</td><td>${esc((v.modes||[]).join(", ")||"—")}</td><td>${esc(v.reason)}</td></tr>`)
         ].join("");
         const violReqs=Object.entries(imp.violated_requirements||{}).map(([rid,reasons])=>`<li><b>${esc(rid)}</b>: ${esc(reasons.join("; "))}</li>`).join("");
+        const indetReqs=Object.entries(imp.indeterminate_requirements||{}).map(([rid,reasons])=>`<li><b>${esc(rid)}</b>: ${esc(reasons.join("; "))}</li>`).join("");
+        const blockReqs=Object.entries(imp.blocked_requirements||{}).map(([rid,reasons])=>`<li><b>${esc(rid)}</b>: ${esc(reasons.join("; "))}</li>`).join("");
         impHtml=`<h3>Cross-model change impact &amp; witness paths</h3>
-          <p class="sub">Changed element: <code>${esc(imp.changed_element_id)}</code> (${esc(imp.changed_model_id)}) · Impacted modes: <b>${esc((imp.impacted_modes||[]).join(", ")||"none")}</b> · ${esc(imp.evidence_separation_note||"")}</p>
+          <p class="sub">Changed element: <code>${esc(imp.changed_element_id)}</code> (${esc(imp.changed_model_id)}) · Impacted modes: <b>${esc((imp.impacted_modes||[]).join(", ")||"none")}</b> · Partial result: <b>${imp.partial_result?"yes":"no"}</b> · ${esc(imp.evidence_separation_note||"")}</p>
+          ${blockReqs?`<div class="diffcard rem"><b>Blocked requirements (boundary contract quarantine)</b><ul>${blockReqs}</ul></div>`:""}
           ${violReqs?`<div class="diffcard rem"><b>Predicted requirement violations</b><ul>${violReqs}</ul></div>`:""}
+          ${indetReqs?`<div class="diffcard mod"><b>Indeterminate requirements (cannot establish compliance)</b><ul>${indetReqs}</ul></div>`:""}
           ${wpRows?`<div class="scroll"><table class="family"><thead><tr>
-            <th scope="col">Hop</th><th scope="col">From Element</th><th scope="col">Typed Relationship &amp; Provenance</th><th scope="col">To Element</th>
+            <th scope="col">Witness Target &amp; Hop</th><th scope="col">From Element</th><th scope="col">Typed Relationship &amp; Provenance</th><th scope="col">To Element</th>
           </tr></thead><tbody>${wpRows}</tbody></table></div>`:empty("No cross-model witness paths recorded.")}
           ${vRows?`<h3>Product variant impact breakdown</h3><div class="scroll"><table class="family"><thead><tr>
             <th scope="col">Variant</th><th scope="col">Impact</th><th scope="col">Affected Modes</th><th scope="col">Retained Unaffected Modes</th><th scope="col">Rationale</th>
@@ -1690,15 +1695,22 @@ function federationView(){
       <h3>Mounted subsystems</h3>
       <div class="scroll"><table class="family"><thead><tr><th scope="col">Subsystem ID</th><th scope="col">Backend</th><th scope="col">Path</th><th scope="col">Elements</th><th scope="col">Model Digest</th></tr></thead><tbody>${subRows}</tbody></table></div>
       ${qRows?`<h3>Quarantined boundary contracts</h3><div class="scroll"><table class="family"><thead><tr><th scope="col">Binding ID</th><th scope="col">Rule</th><th scope="col">Endpoints</th><th scope="col">Failure Reason</th></tr></thead><tbody>${qRows}</tbody></table></div>`:""}
+      ${indetRows?`<h3>Blocked &amp; indeterminate calculation findings</h3><div class="scroll"><table class="family"><thead><tr><th scope="col">Code</th><th scope="col">Source</th><th scope="col">Detail</th></tr></thead><tbody>${indetRows}</tbody></table></div>`:""}
       <h3>Active boundary bindings</h3>
       ${bindRows?`<div class="scroll"><table class="family"><thead><tr><th scope="col">Binding ID</th><th scope="col">Kind</th><th scope="col">Source</th><th scope="col">Target</th><th scope="col">Name</th><th scope="col">Provenance</th></tr></thead><tbody>${bindRows}</tbody></table></div>`:empty("No active boundary bindings.")}
       ${contribHtml}${chainHtml}${recHtml}${impHtml}</section>`;
+}
+function assessmentBanner(){
+    const st=data.engineering_assessment;
+    if(!st||st==="passed"||st==="gaps_detected")return "";
+    const labels={blocked:"ENGINEERING ASSESSMENT: BLOCKED (boundary contract quarantined)",indeterminate:"ENGINEERING ASSESSMENT: INDETERMINATE (missing or invalid cross-boundary inputs)",failed:"ENGINEERING ASSESSMENT: FAILED (predicted budget or co-design violation)"};
+    return `<div class="diffcard rem" role="alert"><b>${esc(labels[st]||("ENGINEERING ASSESSMENT: "+st.toUpperCase()))}</b><br><small class="sub">Snapshot rendered for diagnostic inspection only — this is NOT a passing engineering check.</small></div>`;
 }
 function render(){
     $("nav").innerHTML=pages.map(p=>`<button aria-current="${p===page}" data-page="${p}">${p}</button>`).join("");
     $("#intake").hidden=page!=="New need";
     const views={"Trade study":tradeView,"Budgets":budgetView,"Variants":variantView,"Overview":overview,"Traceability":traces,"Graph":graphView,"Diff":diffView,"Quality":qualityView,"Co-design":codesignView,"Federation":federationView,"Verification":verificationView,"Review":()=>nativeView()+reviewPacketView()+review(),"New need":()=>""};
-    $("#view").innerHTML=catalog[page]?viewpoint():(views[page]||browse)();
+    $("#view").innerHTML=assessmentBanner()+(catalog[page]?viewpoint():(views[page]||browse)());
     if($("#results"))results();
     if(page==="Graph"&&$("#traceSvg"))fitGraph();
 }
@@ -1862,5 +1874,7 @@ if(data.workbench){
     $("#modeLabel").textContent="Local preview service";
     page="Graph";
 }
+const hashPage=decodeURIComponent(location.hash.replace(/^#/,""));
+if(hashPage&&pages.includes(hashPage))page=hashPage;
 render();
 </script></body></html>

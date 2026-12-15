@@ -142,17 +142,21 @@ def brief(data):
         fed = data["federation"]
         lines.extend([
             "", "## Federated cross-model analysis",
+            f"Engineering assessment: {data.get('engineering_assessment', 'unknown')} · "
             f"Federation digest {fed['federation_digest']} · {len(fed.get('subsystems', []))} subsystem(s) · "
             f"{len(fed.get('quarantined_bindings', []))} quarantined binding(s)",
         ])
         if fed.get("budget_evaluation"):
             be = fed["budget_evaluation"]
-            lines.append(f"Budget status: {be['status']} (analysis_digest={be['analysis_digest']})")
+            lines.append(f"Budget status: {be['status']} (passed={be['passed']}, analysis_digest={be['analysis_digest']})")
         if fed.get("impact"):
             imp = fed["impact"]
             lines.append(
                 f"Impact source: {imp['changed_element_id']} ({imp['changed_model_id']}) · "
-                f"violated={sorted(imp['violated_requirements'])} · affected_variants={len(imp['affected_variants'])}"
+                f"violated={sorted(imp.get('violated_requirements', {}))} · "
+                f"indeterminate={sorted(imp.get('indeterminate_requirements', {}))} · "
+                f"blocked={sorted(imp.get('blocked_requirements', {}))} · "
+                f"affected_variants={len(imp['affected_variants'])}"
             )
     return "\n".join(lines) + "\n"
 
@@ -322,7 +326,11 @@ def snapshot(root, args):
         data = architecture.build(context, records)
         data["backend"] = cfg.backend
         data["coverage_mode"] = "arcadia_4layer"
-        data["quality"] = linter.lint_architecture(context, records=records)
+        data["quality"] = (
+            linter.lint_project(root, workcopy=args.workcopy, records_path=args.records)
+            if cfg.subsystems
+            else linter.lint_architecture(context, records=records)
+        )
         data["views"], issues = viewpoints.extract(context)
         data["issues"].extend(issues)
     inputs = {}
@@ -355,12 +363,14 @@ def snapshot(root, args):
         options = inside(root,args.trade_offs)
         inputs[options] = options.read_bytes()
         data["trade"] = trade(json.loads(inputs[options]), budget_family, data["budgets"])
+    mapping_arg = getattr(args, "mapping", None)
+    impact_elem_arg = getattr(args, "impact_element", None)
     if getattr(args, "resources", None):
         res_path = inside(root, args.resources)
         inputs[res_path] = res_path.read_bytes()
-        data["codesign"] = codesign.evaluate(context, json.loads(inputs[res_path]))
-    mapping_arg = getattr(args, "mapping", None)
-    impact_elem_arg = getattr(args, "impact_element", None)
+        # R3: Never pre-populate root-only codesign when federated --mapping is active!
+        if not mapping_arg:
+            data["codesign"] = codesign.evaluate(context, json.loads(inputs[res_path]))
     if cfg.subsystems or mapping_arg or impact_elem_arg:
         from .backends import load_federated_bundle
         from .federation_budgets import evaluate_federated_codesign
@@ -389,17 +399,60 @@ def snapshot(root, args):
             study_spec = json.loads(inputs[inside(root, args.resources)])
             map_spec = json.loads(inputs[map_path])
             budget_spec = json.loads(inputs[inside(root, args.budgets)]) if getattr(args, "budgets", None) else None
-            var_digest = evidence.digest(json.loads(inputs[inside(root, args.variants)])) if getattr(args, "variants", None) else None
+            variants_spec = json.loads(inputs[inside(root, args.variants)]) if getattr(args, "variants", None) else None
+            var_digest = evidence.digest(variants_spec) if variants_spec is not None else None
             budget_eval = evaluate_federated_codesign(
                 bundle,
                 study_spec,
                 map_spec,
                 budget_spec=budget_spec,
+                variants_spec=variants_spec,
                 evidence_digest=data["evidence_digest"],
                 variants_digest=var_digest,
             )
             if isinstance(budget_eval.get("codesign"), dict):
                 data["codesign"] = budget_eval["codesign"]
+            else:
+                blocked_findings = [
+                    {
+                        "severity": "error",
+                        "code": f.get("code", "FB-001"),
+                        "element_id": f.get("binding_id") or f.get("system_element_id") or "",
+                        "element_name": f.get("binding_id") or "Federation boundary",
+                        "message": f.get("message", "Federated calculation blocked."),
+                        "remediation": "Resolve quarantined boundary contract or missing mapping before rerunning.",
+                    }
+                    for f in budget_eval.get("indeterminate_findings", [])
+                ]
+                err_n = max(1, len(blocked_findings))
+                data["codesign"] = {
+                    "schema_version": 1,
+                    "basis": f"Federated co-design {budget_eval['status']} — root-only fallback disabled.",
+                    "method": "Cross-boundary calculation halted because a boundary contract was quarantined or incomplete.",
+                    "status": budget_eval["status"],
+                    "blocked": True,
+                    "passed": False,
+                    "resources": {},
+                    "nodes": {},
+                    "links": {},
+                    "chains": {},
+                    "suggestions": [],
+                    "findings": blocked_findings,
+                    "counts": {"error": err_n, "warning": 0, "info": 0, "total": err_n},
+                    "summary": {
+                        "nodes": 0,
+                        "nodes_over": 0,
+                        "links": 0,
+                        "links_over": 0,
+                        "chains_met": 0,
+                        "chains_missed": 0,
+                        "chains_unknown": 0,
+                        "max_node_utilization_pct": None,
+                        "max_link_utilization_pct": None,
+                        "worst_slack_ms": None,
+                        "status": budget_eval["status"],
+                    },
+                }
         impact_eval = None
         if impact_elem_arg:
             impact_eval = analyze_federated_impact(
@@ -418,8 +471,38 @@ def snapshot(root, args):
             if str(r.get("type", "")).startswith("Boundary") or r.get("provenance_kind") == "user_selected_link"
         ]
         sub_meta_by_mid = {m.model_id: m for m in cfg.subsystems}
+        # Propagate quarantined bindings & indeterminate federation findings into data["gaps"] (R3!)
+        for qb in bundle.composed_graph.quarantined_bindings:
+            data["gaps"].append(
+                {
+                    "id": qb["code"],
+                    "model_id": qb.get("binding_id"),
+                    "text": f"Quarantined boundary contract '{qb['binding_id']}': {qb['message']}",
+                }
+            )
+        if budget_eval is not None:
+            for inf in budget_eval.get("indeterminate_findings", []):
+                if inf.get("code") == "FB-001":
+                    continue  # Already captured by quarantined binding gap above
+                data["gaps"].append(
+                    {
+                        "id": inf["code"],
+                        "model_id": inf.get("system_element_id") or inf.get("mapping_id"),
+                        "text": inf["message"],
+                    }
+                )
+        fed_status = "passed"
+        if bundle.composed_graph.quarantined_bindings or (
+            budget_eval and budget_eval["status"] == "blocked_by_boundary_contract"
+        ):
+            fed_status = "blocked"
+        elif budget_eval and budget_eval["status"] == "indeterminate":
+            fed_status = "indeterminate"
+        elif budget_eval and budget_eval["status"] == "failed":
+            fed_status = "failed"
         data["federation"] = {
-            "schema_version": 1,
+            "schema_version": 2,
+            "status": fed_status,
             "model_digest": bundle.model_digest,
             "federation_digest": bundle.federation_digest,
             "analysis_digest": budget_eval["analysis_digest"] if budget_eval else None,
@@ -439,6 +522,20 @@ def snapshot(root, args):
             "impact": impact_eval,
         }
         data["federation_digest"] = bundle.federation_digest
+    # Compute explicit overall engineering_assessment distinct from HTML rendering (R3!)
+    cd_obj = data.get("codesign")
+    fed_obj = data.get("federation")
+    if fed_obj and fed_obj.get("status") == "blocked":
+        eng_assessment = "blocked"
+    elif fed_obj and fed_obj.get("status") == "indeterminate":
+        eng_assessment = "indeterminate"
+    elif (fed_obj and fed_obj.get("status") == "failed") or (cd_obj and cd_obj.get("counts", {}).get("error", 0) > 0):
+        eng_assessment = "failed"
+    elif any(data[k] for k in ("issues", "gaps", "unresolved_references")):
+        eng_assessment = "gaps_detected"
+    else:
+        eng_assessment = "passed"
+    data["engineering_assessment"] = eng_assessment
     if getattr(args,"deployment",False):
         from .deployment import review as review_deployment
         if not args.workcopy:
@@ -532,17 +629,25 @@ def generate(root, args):
                 raise InspectionError("Federated inputs changed during generation")
         stage.rename(output)
     gaps = sum(len(data[k]) for k in ("issues", "gaps", "unresolved_references"))
-    passed = (not args.strict or gaps == 0) and (not args.require_verified or data["behavioral_verification"] == "passed")
+    cd_errors = data["codesign"]["counts"]["error"] if "codesign" in data else None
+    eng_assessment = data.get("engineering_assessment", "passed")
+    fed_failed = eng_assessment in ("blocked", "indeterminate", "failed")
+    passed = (
+        (not args.strict or (gaps == 0 and not fed_failed and (cd_errors in (None, 0))))
+        and (not args.require_verified or data["behavioral_verification"] == "passed")
+    )
     statuses = {k:v["status"] for k,v in data.get("budgets",{}).get("products",{}).items()}
     if getattr(args, "require_within_budget", False):
-        passed = passed and data["budgets"]["within_limits"]
+        passed = passed and data["budgets"]["within_limits"] and not fed_failed
     leaders = {k:v["leading_candidates"] for k,v in data.get("trade",{}).get("profiles",{}).items()}
     if "deployment" in data:
         statuses["deployed_host"] = data["deployment"]["capacity"]["status"]
-    return dict(passed=passed, structural_gaps=gaps, budget_status=statuses, trade_leaders=leaders,
+    return dict(passed=passed, rendered=True, engineering_assessment=eng_assessment,
+                structural_gaps=gaps, budget_status=statuses, trade_leaders=leaders,
                 quality_score=data["quality"]["score"], quality_grade=data["quality"]["grade"],
-                codesign_errors=data["codesign"]["counts"]["error"] if "codesign" in data else None,
+                codesign_errors=cd_errors,
                 codesign_worst_slack_ms=data["codesign"]["summary"]["worst_slack_ms"] if "codesign" in data else None,
+                federation_status=data["federation"]["status"] if "federation" in data else None,
                 active_requirements=len(data["traces"]), four_layer_requirements=sum(t["all_layers"] for t in data["traces"]),
                 model_digest=data["model_digest"], evidence_digest=data["evidence_digest"],
                 federation_digest=data.get("federation_digest"),

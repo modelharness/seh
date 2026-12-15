@@ -650,6 +650,15 @@ def apply_sysmlv2_proposal(
     if not check["passed"]:
         raise InspectionError("; ".join(check["errors"]))
 
+    from ..base import load_federated_bundle, verify_frozen_bundle, verify_proposal_federation
+
+    frozen_bundle = load_federated_bundle(root, workcopy=source_workcopy, records=records)
+    fed_check = verify_proposal_federation(
+        root, proposal, workcopy=source_workcopy, records=records, bundle=frozen_bundle
+    )
+    if not fed_check["passed"]:
+        raise InspectionError("; ".join(fed_check["errors"]))
+
     with tempfile.TemporaryDirectory(prefix=".seh-sysml-stage-", dir=target.parent) as tmp:
         stage = Path(tmp) / "bundle"
         stage.mkdir()
@@ -804,6 +813,14 @@ def apply_sysmlv2_proposal(
 
         if hashes(source_dir) != before_hashes:
             raise InspectionError("Source .sysml files changed during application; result not published")
+        if frozen_bundle.config.subsystems and not proposal.get("root_only_scope"):
+            post_fed = verify_frozen_bundle(root, frozen_bundle, workcopy=source_workcopy, records=records)
+            if not post_fed["passed"]:
+                raise InspectionError(
+                    "Federated inputs changed during staging ("
+                    + ", ".join(post_fed["changed_inputs"])
+                    + "); result not published"
+                )
         stage.rename(target)
 
     return receipt

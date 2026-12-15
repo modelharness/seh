@@ -18,6 +18,7 @@ from .base import (
     register_backend,
     unregister_backend,
     verify_frozen_bundle,
+    verify_proposal_federation,
 )
 from .capella import CapellaBackend
 from .sysmlv2 import SysMLv2Backend
@@ -45,4 +46,5 @@ __all__ = [
     "register_backend",
     "unregister_backend",
     "verify_frozen_bundle",
+    "verify_proposal_federation",
 ]

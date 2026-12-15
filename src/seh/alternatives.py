@@ -34,10 +34,25 @@ def _stage_ephemeral_root(root: Path, workcopy: str | None) -> tuple[tempfile.Te
         src = root / "config" / cfg
         if src.exists():
             shutil.copy2(src, stage / "config" / cfg)
-    model_cfg = tomllib.loads((root / "config/model.toml").read_text(encoding="utf-8"))["reference_model"]
+    raw_cfg = tomllib.loads((root / "config/model.toml").read_text(encoding="utf-8"))
+    model_cfg = raw_cfg["reference_model"]
     entry_rel = Path(model_cfg["entrypoint"])
     ref_dir = (root / entry_rel).parent
     shutil.copytree(ref_dir, stage / entry_rel.parent)
+    for sub in raw_cfg.get("subsystems", []):
+        sub_entry = sub.get("entrypoint")
+        if sub_entry:
+            sub_dir = (root / sub_entry).parent
+            dst_dir = stage / Path(sub_entry).parent
+            if sub_dir.is_dir() and not dst_dir.exists():
+                shutil.copytree(sub_dir, dst_dir)
+        bc = sub.get("boundary_contract")
+        if bc:
+            bc_src = root / bc
+            bc_dst = stage / bc
+            if bc_src.is_file() and not bc_dst.exists():
+                bc_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(bc_src, bc_dst)
     if workcopy:
         src_wc = root / "work" / workcopy
         if not src_wc.exists():
@@ -107,7 +122,7 @@ def compare_alternatives(
         if not label.strip():
             raise InspectionError("Alternative labels must be non-empty")
 
-    from .backends import backend_for_project
+    from .backends import backend_for_project, load_federated_bundle, verify_proposal_federation
     from .backends.sysmlv2.backend import get_resolved_model
     from .backends.sysmlv2.linter_rules import lint_sysmlv2
 
@@ -123,7 +138,8 @@ def compare_alternatives(
         "decisions": [],
         "links": [],
     }
-    base_ctx = evidence.model_context(root, workcopy)
+    base_bundle = load_federated_bundle(root, workcopy=workcopy, records=None if is_standalone else records)
+    base_ctx = base_bundle.root_context
     if is_sysml:
         base_graph = backend.project(base_ctx)
         base_lint = lint_sysmlv2(get_resolved_model(base_ctx), base_graph)
@@ -155,6 +171,11 @@ def compare_alternatives(
                 "operations_count": len(proposal.get("operations", [])),
             }
             try:
+                fed_check = verify_proposal_federation(
+                    root, proposal, workcopy=workcopy, records=None if is_standalone else records, bundle=base_bundle
+                )
+                if not fed_check["passed"]:
+                    raise InspectionError("; ".join(fed_check["errors"]))
                 apply_report = changes.apply_change(
                     stage,
                     None if is_standalone else records,

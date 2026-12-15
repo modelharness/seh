@@ -52,6 +52,8 @@ class Workbench:
         args.records = args.records or default_records(root, args.workcopy)
         self.records_path = args.records
         self.data, self.context, self.inputs, _ = explorer.snapshot(root, args)
+        from .backends import load_federated_bundle
+        self.federation_bundle = load_federated_bundle(root, workcopy=args.workcopy, records=self.data["records"])
         self.token = secrets.token_hex(24)
         self.data["workbench"] = {
             "token": self.token,
@@ -65,10 +67,15 @@ class Workbench:
     def check_revision(self):
         if self.workcopy:
             lifecycle.load_state(self.root, self.workcopy)
+        from .backends import verify_frozen_bundle
+        fed_status = verify_frozen_bundle(
+            self.root, self.federation_bundle, workcopy=self.workcopy, records=self.data["records"]
+        )
         if ((self.connected and live.current(self.root) != self.workcopy)
                 or any(p.read_bytes() != raw for p, raw in self.inputs.items())
                 or guided.read_records(self.root, self.records_path, self.workcopy) != self.data["records"]
-                or evidence.model_context(self.root, self.workcopy)["base_digest"] != self.data["model_digest"]):
+                or evidence.model_context(self.root, self.workcopy)["base_digest"] != self.data["model_digest"]
+                or not fed_status["passed"]):
             raise InspectionError("Inputs changed. Restart seh serve to review the latest revision.")
 
     def draft(self, body: Document) -> Document:
@@ -115,6 +122,8 @@ class Workbench:
                 operations=[dict(action="allocate_function", id="OP-ALLOCATE", function_id=uid, component_id=owner["id"])])
         else:
             raise InspectionError("Unsupported proposal type.")
+        if self.federation_bundle.config.subsystems:
+            proposal["federation_digest"] = self.federation_bundle.federation_digest
         run = workflow.run(self.root, run_id, why, records, proposal, workcopy=self.workcopy)
         checked(run)
         self.check_revision()
@@ -132,7 +141,8 @@ class Workbench:
         records = json.loads((folder / "inputs/evidence.json").read_bytes())
         proposal = json.loads((folder / "inputs/proposal.json").read_bytes())
         if (self.pending.pop(plan) != evidence.digest(run) or evidence.digest(records) != run["evidence_digest"]
-                or evidence.digest(proposal) != run["proposal_digest"]):
+                or evidence.digest(proposal) != run["proposal_digest"]
+                or run.get("federation_digest") != self.federation_bundle.federation_digest):
             raise InspectionError("The reviewed proposal changed.")
         name = "preview-" + secrets.token_hex(8)
         result = workflow.run(self.root, name, "Preview " + plan, records, proposal,

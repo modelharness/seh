@@ -229,19 +229,23 @@ def compute_analysis_digest(
     variants_digest: str | None = None,
     study_digest: str | None = None,
     mapping_digest: str | None = None,
+    budget_digest: str | None = None,
     overrides_digest: str | None = None,
+    policy: dict[str, Any] | None = None,
     calculation_schema: int = 1,
     tool_versions: dict[str, str] | None = None,
 ) -> str:
     """Bind an analysis result to the complete frozen input set (INT-01)."""
-    payload = {
+    payload: dict[str, Any] = {
         "schema_version": ANALYSIS_DIGEST_SCHEMA,
         "federation_digest": federation_digest,
         "evidence_digest": evidence_digest,
         "variants_digest": variants_digest,
         "study_digest": study_digest,
         "mapping_digest": mapping_digest,
+        "budget_digest": budget_digest,
         "overrides_digest": overrides_digest,
+        "policy": dict(sorted((policy or {}).items())),
         "calculation_schema": calculation_schema,
         "tool_versions": dict(sorted((tool_versions or {}).items())),
     }

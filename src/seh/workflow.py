@@ -79,13 +79,14 @@ def run(root, name, request, records, proposal, destination=None, workcopy=None,
         return entry["result"]
 
     try:
-        from .backends import load_federated_bundle, verify_frozen_bundle
+        from .backends import load_federated_bundle, verify_frozen_bundle, verify_proposal_federation
         from .ir import compute_analysis_digest
 
         context = step("model_context", lambda: evidence.model_context(root, workcopy))
         record["input_revision"] = context["base_digest"]
         frozen_bundle = load_federated_bundle(root, workcopy=workcopy, records=records)
         record["federation_digest"] = frozen_bundle.federation_digest
+        record["root_only_scope"] = bool(proposal.get("root_only_scope") is True)
         record["input_digests"] = {
             "model_digest": context["base_digest"],
             "federation_digest": frozen_bundle.federation_digest,
@@ -98,16 +99,11 @@ def run(root, name, request, records, proposal, destination=None, workcopy=None,
             evidence_digest=record["evidence_digest"],
             tool_versions=record["tool_versions"],
         )
-        if proposal.get("federation_digest") and proposal["federation_digest"] != frozen_bundle.federation_digest:
-            def _fail_fed():
-                return {
-                    "passed": False,
-                    "errors": [
-                        f"Stale proposal federation_digest: expected {frozen_bundle.federation_digest}, "
-                        f"got {proposal['federation_digest']}"
-                    ],
-                }
-            step("verify_federation_digest", _fail_fed)
+        fed_check = verify_proposal_federation(
+            root, proposal, workcopy=workcopy, records=records, bundle=frozen_bundle
+        )
+        if not fed_check["passed"] or frozen_bundle.config.subsystems or proposal.get("federation_digest"):
+            step("verify_federation_digest", lambda: fed_check)
 
         step("validate_records", lambda: evidence.validate_records(records, context))
         is_diagram = proposal.get("kind") == "diagram_set"
@@ -119,8 +115,8 @@ def run(root, name, request, records, proposal, destination=None, workcopy=None,
         for identity in proposal["affected_ids"]:
             step("impact:" + identity, lambda identity=identity: evidence.impact(context, identity, 2))
         if destination:
-            # INT-01: Re-verify frozen federation inputs before mutating/publishing!
-            pre_check = verify_frozen_bundle(root, frozen_bundle, workcopy=workcopy)
+            # INT-01 / R2: Re-verify frozen federation inputs before mutating/publishing!
+            pre_check = verify_frozen_bundle(root, frozen_bundle, workcopy=workcopy, records=records)
             if not pre_check["passed"]:
                 step("verify_frozen_inputs", lambda: pre_check)
             if is_diagram:
@@ -128,6 +124,9 @@ def run(root, name, request, records, proposal, destination=None, workcopy=None,
                     root, records, proposal, destination, workcopy, allow_draft, capella, name, open_session=open_session))
             else:
                 step("apply_change", lambda: changes.apply_change(root, records, proposal, destination, workcopy, allow_draft))
+            post_check = verify_frozen_bundle(root, frozen_bundle, workcopy=workcopy, records=records)
+            if not post_check["passed"]:
+                step("verify_frozen_inputs_post", lambda: post_check)
             published = json.loads((directory(root, destination) / "application.json").read_text())
             record["application_digest"] = evidence.digest(published)
             cand_bundle = load_federated_bundle(root, workcopy=destination, records=records)
