@@ -155,6 +155,29 @@ def library_warnings():
         logger.propagate = old
 
 
+def restore_eol_only_changes(original_dir: Path, updated_dir: Path, before_hashes: dict, *, only_non_semantic: bool = False) -> dict:
+    """Restore exact bytes for files whose content changed only in CRLF <-> LF line endings.
+
+    capellambse serializes all loaded XML trees with ``os.linesep``, which flips
+    line endings on untouched files when a project saved on one OS is saved on
+    another. Restoring exact original bytes prevents spurious diffs while still
+    catching any genuine content change.
+    """
+    after_hashes = hashes(updated_dir)
+    for key in list(differences(before_hashes, after_hashes)["changed"]):
+        if only_non_semantic and key.endswith((".capella", ".capellafragment")):
+            continue
+        orig_path = original_dir / key
+        new_path = updated_dir / key
+        if not orig_path.is_file() or not new_path.is_file():
+            continue
+        orig_bytes = orig_path.read_bytes()
+        new_bytes = new_path.read_bytes()
+        if new_bytes.replace(b"\r\n", b"\n") == orig_bytes.replace(b"\r\n", b"\n"):
+            new_path.write_bytes(orig_bytes)
+    return hashes(updated_dir)
+
+
 def verify_noop(root, name):
     folder, state, before_hashes = load_state(root, name)
     with tempfile.TemporaryDirectory(prefix="seh-noop-") as temporary, library_warnings() as warnings:
@@ -166,11 +189,12 @@ def verify_noop(root, name):
         model = capellambse.MelodyModel(project / state["entrypoint"])
         ids_before = sorted((obj.uuid, type(obj).__module__, type(obj).__qualname__) for obj in model.search())
         model.save()
+        after_hashes = restore_eol_only_changes(folder / "project", project, before_hashes)
         reloaded = capellambse.MelodyModel(project / state["entrypoint"])
         ids_after = sorted((obj.uuid, type(obj).__module__, type(obj).__qualname__) for obj in reloaded.search())
         delta = compare(before, snapshot(project))
         result = {"name": name, "passed": not changed(delta) and ids_before == ids_after,
-                  "files": differences(before_hashes, hashes(project)), "model": delta,
+                  "files": differences(before_hashes, after_hashes), "model": delta,
                   "identities_preserved": ids_before == ids_after,
                   "object_count": len(ids_after), "warnings": sorted(warnings),
                   "native_capella_validation": "not_run", "writes": "temporary_copy_only"}

@@ -274,3 +274,33 @@ def test_adjacent_function_realizations(environment, source_layer, target_layer)
         changes.apply_change(root, records, bad, source + "-reversed", source, True)
     assert not (root / "work" / (source + "-reversed")).exists()
     assert hashes(entry.parent) == before
+
+
+def test_cross_os_line_ending_preservation_on_save(environment):
+    """Ensure opposite-OS CRLF/LF line endings in untouched .aird/.afm files do not fail save checks."""
+    from seh.lifecycle import prepare, verify_noop
+    root, records, _ = environment
+    prepare(root, "lf-source")
+    proj = root / "work/lf-source/project"
+    # Rewrite XML files with the opposite line ending (LF on Windows, CRLF on Linux) to simulate cross-OS checkout.
+    for ext in ("*.aird", "*.afm", "*.capella"):
+        for f in proj.glob(ext):
+            raw = f.read_bytes()
+            flipped = raw.replace(b"\r\n", b"\n") if b"\r\n" in raw else raw.replace(b"\n", b"\r\n")
+            f.write_bytes(flipped)
+    # Refresh recorded workcopy metadata hashes to match the flipped source.
+    state_file = root / "work/lf-source/state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["hashes"] = hashes(proj)
+    state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    noop = verify_noop(root, "lf-source")
+    assert noop["passed"] is True
+    assert noop["files"] == {"added": [], "removed": [], "changed": {}}
+
+    ctx = evidence.model_context(root, "lf-source")
+    prop = draft(records, ctx, "PROP-CROSS-OS")
+    prop["operations"][0]["name"] = "Cross OS Function"
+    applied = changes.apply_change(root, records, prop, "lf-result", "lf-source", allow_draft=True)
+    assert applied["checks"]["reload"] == "passed"
+    assert list(applied["files"]["changed"]) == ["Generic System.capella"]

@@ -14,7 +14,7 @@ from .evidence import digest, model_context, operation_requirements, validate_pr
 from .inspection import InspectionError, element_xtype, hashes, verify_reference
 from . import hardware, refactor
 from .lifecycle import (compare, differences, directory, library_warnings, load_state,
-                        publish, snapshot, write_json)
+                        publish, restore_eol_only_changes, snapshot, write_json)
 
 NAMESPACE = UUID("a301fc89-5dfe-44aa-922c-0c21e22670ba")
 
@@ -405,7 +405,9 @@ def apply_change(root, records, proposal, destination, workcopy=None, allow_draf
             created = [key.split("#",1)[-1] for group in delta.values() for key in group["added"]]
             if set(created) != allowed or len(created) != len(allowed):
                 raise InspectionError("Unexpected refactoring additions")
-        after_hashes = hashes(stage / "project")
+        after_hashes = restore_eol_only_changes(
+            stage / "checkpoint", stage / "project", before_hashes, only_non_semantic=True
+        )
         file_delta = differences(before_hashes, after_hashes)
         if file_delta["removed"] or file_delta["added"] or any(not key.endswith((".capella", ".capellafragment")) for key in file_delta["changed"]):
             raise InspectionError("Unexpected non-semantic resource change")
