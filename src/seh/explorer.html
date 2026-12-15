@@ -1567,7 +1567,8 @@ function codesignView(){
     const nodeRows=Object.values(cd.nodes).map(n=>{
         const cells=resKeys.map(k=>{
             const r=n.resources[k];
-            return `<td class="${r.status==="over"?"miss":""}"><b>${bfmt(r.load)}</b> / ${bfmt(r.usable)} ${esc(res[k].unit)}<br><small class="sub">${r.utilization_pct!=null?bfmt(r.utilization_pct)+"% of "+bfmt(r.capacity):"no capacity"}</small>${utilBar(r.utilization_pct,r.status)}</td>`;
+            const gm=r.governing_mode?` · mode ${esc(r.governing_mode)}`:"";
+            return `<td class="${r.status==="over"?"miss":""}"><b>${bfmt(r.load)}</b> / ${bfmt(r.usable)} ${esc(res[k].unit)}<br><small class="sub">${r.utilization_pct!=null?bfmt(r.utilization_pct)+"% of "+bfmt(r.capacity):"no capacity"}${gm}</small>${utilBar(r.utilization_pct,r.status)}</td>`;
         }).join("");
         return `<tr><th scope="row">${nodes[n.id]?button(n.id):esc(n.name)}<br><small class="sub">${n.components.length} comp · ${n.functions.length} fn · ${n.reserve_pct}% res</small></th><td>${stTag(n.status)}</td>${cells}</tr>`;
     }).join("");
@@ -1652,8 +1653,10 @@ function federationView(){
               </tr></thead><tbody>${chRows}</tbody></table></div>`;
         }
         if(be.reconciliation&&be.reconciliation.length){
-            const rRows=be.reconciliation.map(r=>`<tr><th scope="row">${esc(r.product||"—")}</th><td>${esc(r.mode)}</td><td><code>${esc(r.chain||"—")}</code></td><td>${bfmt(r.parametric_ms)} ms</td><td>${r.federated_graph_ms!=null?bfmt(r.federated_graph_ms)+" ms":"unknown"}</td><td>${r.delta_ms!=null?bfmt(r.delta_ms)+" ms":"—"}</td><td>${stTag(r.status)}</td></tr>`).join("");
-            recHtml=`<h3>Graph vs. parametric reconciliation</h3>
+            const exWarn=(be.excluded_from_recommendation&&be.excluded_from_recommendation.length)
+                ?`<div class="diffcard mod"><b>Cross-model reconciliation disagreement (${esc(be.reconciliation_status)})</b> — excluded from automatic recommendation until resolved: ${be.excluded_from_recommendation.map(e=>`<code>${esc(e.product)}/${esc(e.mode)}</code> (${bfmt(e.parametric_ms)} vs ${bfmt(e.federated_graph_ms)} ms)`).join(", ")}</div>`:"";
+            const rRows=be.reconciliation.map(r=>`<tr><th scope="row">${esc(r.product||"—")}</th><td>${esc(r.mode)}</td><td><code>${esc(r.chain||"—")}</code></td><td>${bfmt(r.parametric_ms)} ms</td><td>${r.federated_graph_ms!=null?bfmt(r.federated_graph_ms)+" ms":"unknown"}</td><td>${r.delta_ms!=null?bfmt(r.delta_ms)+" ms":"—"}</td><td>${stTag(r.status)}${r.excluded_from_recommendation?' <small class="sub">(excluded)</small>':""}</td></tr>`).join("");
+            recHtml=`<h3>Graph vs. parametric reconciliation (${esc(be.reconciliation_status||"n/a")})</h3>${exWarn}
               <div class="scroll"><table class="family"><thead><tr>
                 <th scope="col">Product</th><th scope="col">Mode</th><th scope="col">Chain</th><th scope="col">Parametric</th><th scope="col">Federated Graph</th><th scope="col">Delta</th><th scope="col">Status</th>
               </tr></thead><tbody>${rRows}</tbody></table></div>`;

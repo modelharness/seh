@@ -447,10 +447,19 @@ def analyze_federated_impact(
                 element_reqs.get(nuid, set())
                 | {r for fn in hosted_impacted for r in element_reqs.get(fn, set())}
             )
+            over_modes = sorted(
+                {
+                    m
+                    for rv in (ninfo.get("resources") or {}).values()
+                    for m, mr in (rv.get("by_mode") or {}).items()
+                    if mr.get("status") == "over"
+                }
+            )
+            mode_detail = f" in mode(s) {', '.join(over_modes)}" if over_modes else ""
             for rid in node_reqs:
                 if n_status == "over":
                     violated_requirements[rid].append(
-                        f"Predicted node capacity violation on '{ninfo.get('name', nuid)}' ({nuid})."
+                        f"Predicted node capacity violation on '{ninfo.get('name', nuid)}' ({nuid}){mode_detail}."
                     )
                 else:
                     indeterminate_requirements[rid].append(

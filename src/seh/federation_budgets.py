@@ -47,6 +47,8 @@ _UNIT_DIMENSION: dict[str, str] = {
 }
 _SUPPORTED_AGGREGATIONS: frozenset[str] = frozenset({"replace_sequential_sum", "replace_sum", "replace_max"})
 _VALID_COVERAGE_MODES: frozenset[str] = frozenset({"strict", "partial"})
+_VALID_RECONCILIATION_POLICIES: frozenset[str] = frozenset({"strict_equivalent", "advisory"})
+_STATUS_SEVERITY: dict[str, int] = {"within": 0, "reserve": 1, "over": 2, "unknown": 3}
 
 
 def convert_unit(value: float, from_unit: str, to_unit: str) -> float:
@@ -196,6 +198,7 @@ def evaluate_federated_codesign(
     overrides: dict[str, Any] | None = None,
     fail_on: str = "error",
     coverage_mode: str | None = None,
+    reconciliation_policy: str | None = None,
 ) -> dict[str, Any]:
     """Roll up mapped SysML v2 subsystem metrics into Capella PA co-design margins."""
     if mapping_spec.get("schema_version") != MAPPING_SCHEMA_VERSION:
@@ -208,12 +211,24 @@ def evaluate_federated_codesign(
     eff_coverage_mode = str(coverage_mode or mapping_spec.get("coverage_mode") or "strict").strip().lower()
     if eff_coverage_mode not in _VALID_COVERAGE_MODES:
         raise InspectionError(f"Unsupported coverage_mode '{eff_coverage_mode}'; expected 'strict' or 'partial'")
+    eff_rec_policy = str(
+        reconciliation_policy or mapping_spec.get("reconciliation_policy") or "strict_equivalent"
+    ).strip().lower()
+    if eff_rec_policy not in _VALID_RECONCILIATION_POLICIES:
+        raise InspectionError(
+            f"Unsupported reconciliation_policy '{eff_rec_policy}'; expected 'strict_equivalent' or 'advisory'"
+        )
+    rec_note = str(mapping_spec.get("reconciliation_note") or "")
 
     if variants_spec is not None and variants_digest is None:
         variants_digest = evidence.digest(variants_spec)
 
     budget_digest = evidence.digest(budget_spec) if budget_spec is not None else None
-    policy = {"fail_on": fail_on, "coverage_mode": eff_coverage_mode}
+    policy = {
+        "fail_on": fail_on,
+        "coverage_mode": eff_coverage_mode,
+        "reconciliation_policy": eff_rec_policy,
+    }
     tool_versions = {"seh": version("seh")}
 
     # Validate & prepare explicit study overrides so override provenance always corresponds to applied inputs!
@@ -274,6 +289,10 @@ def evaluate_federated_codesign(
             "schema_version": MAPPING_SCHEMA_VERSION,
             "status": "blocked_by_boundary_contract",
             "passed": False,
+            "graph_feasible": False,
+            "recommendation_eligible": False,
+            "reconciliation_status": "not_applicable",
+            "excluded_from_recommendation": [],
             "indeterminate": True,
             "partial_coverage": False,
             "model_digest": bundle.model_digest,
@@ -288,6 +307,7 @@ def evaluate_federated_codesign(
             "codesign": None,
             "mode_capacity": {},
             "mode_node_loads": {},
+            "mode_node_margins": {},
             "reconciliation": [],
         }
 
@@ -308,6 +328,8 @@ def evaluate_federated_codesign(
     resolved_mappings: list[dict[str, Any]] = []
     # (sys_eid, metric, mode) -> canonical value (in canonical metric unit!)
     resolved_mode_values: dict[tuple[str, str, str], float] = {}
+    # (sys_eid, metric) -> explicit resident canonical value (retained even when inactive in other modes)
+    resolved_resident_values: dict[tuple[str, str], float] = {}
     # (sys_eid, metric) -> set of modes where mapping failed/indeterminate (or "*" for all modes)
     indeterminate_targets: set[tuple[str, str]] = set()
     mode_demands: dict[str, dict[str, dict[str, float]]] = {}
@@ -648,6 +670,13 @@ def evaluate_federated_codesign(
             rolled_disp = _round6(max(display_values))
 
         resolved_mode_values[(sys_eid, metric, mode)] = rolled_canon
+        # Track explicit resident demand (remains allocated on host node even when function is inactive in other modes)
+        res_contribs = [float(cr["canonical_value"]) for cr in contrib_rows if cr.get("scope") == "resident"]
+        if res_contribs:
+            res_total = _round6(sum(res_contribs))
+            resolved_resident_values[(sys_eid, metric)] = max(
+                resolved_resident_values.get((sys_eid, metric), 0.0), res_total
+            )
         resolved_mappings.append(
             {
                 "id": mid,
@@ -799,14 +828,14 @@ def evaluate_federated_codesign(
                     )
                     indeterminate_targets.add((sole_fn, "wcet_ms"))
 
-    # Gate 4: Evaluate per-mode isolated demand overlays so modes NEVER overwrite one another!
-    def _build_study_for_mode(active_mode: str | None) -> dict[str, Any]:
+    # Gate 4: Evaluate EVERY declared mode independently and carry worst-case margins & findings through!
+    by_fn_metric: dict[tuple[str, str], dict[str, float]] = {}
+    for (s_eid, met, md), val in resolved_mode_values.items():
+        by_fn_metric.setdefault((s_eid, met), {})[md] = val
+
+    def _build_study_for_mode(active_mode: str) -> dict[str, Any]:
         eff = copy.deepcopy(resource_study)
         fd = eff.setdefault("function_demands", {})
-        # Apply resolved values for this mode (and single-mode metrics for other functions not conflicting with active_mode)
-        by_fn_metric: dict[tuple[str, str], dict[str, float]] = {}
-        for (s_eid, met, md), val in resolved_mode_values.items():
-            by_fn_metric.setdefault((s_eid, met), {})[md] = val
         for (s_eid, met), mode_map in sorted(by_fn_metric.items()):
             if (s_eid, met) in indeterminate_targets:
                 if met == "wcet_ms":
@@ -814,16 +843,15 @@ def evaluate_federated_codesign(
                 elif isinstance(fd[s_eid].get("demand"), dict):
                     fd[s_eid]["demand"].pop(met, None)
                 continue
-            chosen: float | None = None
-            if active_mode is not None and active_mode in mode_map:
-                chosen = mode_map[active_mode]
-            elif len(mode_map) == 1:
-                chosen = next(iter(mode_map.values()))
-            if chosen is not None:
+            if active_mode in mode_map:
                 if met == "wcet_ms":
-                    fd[s_eid]["wcet_ms"] = chosen
+                    fd[s_eid]["wcet_ms"] = mode_map[active_mode]
                 else:
-                    fd[s_eid].setdefault("demand", {})[met] = chosen
+                    fd[s_eid].setdefault("demand", {})[met] = mode_map[active_mode]
+            elif met != "wcet_ms":
+                # Inactive in this mutually exclusive mode: retain only explicit resident demand (0.0 for active-only)!
+                inactive_demand = resolved_resident_values.get((s_eid, met), 0.0)
+                fd[s_eid].setdefault("demand", {})[met] = inactive_demand
         # Ensure any indeterminate target is strictly removed (never falls back to old estimate!)
         for s_eid, met in indeterminate_targets:
             if s_eid in fd:
@@ -833,19 +861,114 @@ def evaluate_federated_codesign(
                     fd[s_eid]["demand"].pop(met, None)
         return eff
 
-    # Base co-design report (evaluates nodes/links + default chains)
-    base_eff_study = _build_study_for_mode(None)
-    cd_report = codesign.evaluate(bundle.root_context, base_eff_study)
+    eval_modes = sorted(declared_modes) or ["default"]
+    mode_reports: dict[str, dict[str, Any]] = {}
+    mode_node_loads: dict[str, dict[str, dict[str, float]]] = {}
+    mode_node_margins: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+    for m in eval_modes:
+        m_cd = codesign.evaluate(bundle.root_context, _build_study_for_mode(m))
+        mode_reports[m] = m_cd
+        mode_node_loads[m] = {
+            nid: {rk: float(rv["load"]) for rk, rv in sorted(ninfo.get("resources", {}).items())}
+            for nid, ninfo in sorted(m_cd["nodes"].items())
+        }
+        mode_node_margins[m] = {
+            nid: {
+                rk: {
+                    "load": rv["load"],
+                    "capacity": rv["capacity"],
+                    "usable": rv["usable"],
+                    "utilization_pct": rv["utilization_pct"],
+                    "margin": rv["margin"],
+                    "status": rv["status"],
+                }
+                for rk, rv in sorted(ninfo.get("resources", {}).items())
+            }
+            for nid, ninfo in sorted(m_cd["nodes"].items())
+        }
 
-    # Evaluate each latency chain against its OWN declared mode's isolated demand overlay!
+    # Build unified co-design report aggregating worst-case margins across mutually exclusive modes!
+    cd_report = copy.deepcopy(mode_reports[eval_modes[0]])
+
+    # 4a. Aggregate per-node, per-resource worst applicable margin across all declared modes
+    def _res_worst_key(item: tuple[str, dict[str, Any]]) -> tuple[int, float, float, str]:
+        mname, rinfo = item
+        sev = _STATUS_SEVERITY.get(str(rinfo.get("status") or "within"), 0)
+        margin = rinfo.get("margin")
+        margin_rank = -float(margin) if margin is not None else float("inf")
+        load_rank = float(rinfo.get("load") or 0.0)
+        return (-sev, -margin_rank, -load_rank, mname)
+
+    indeterminate_res_fns = {eid for eid, m in indeterminate_targets if m != "wcet_ms"}
+    per_mode_cap_findings: list[dict[str, Any]] = []
+    max_node_util: float | None = None
+    nodes_over = 0
+
+    for nid, ninfo in sorted(cd_report["nodes"].items()):
+        node_indet = bool(set(ninfo.get("functions", [])) & indeterminate_res_fns)
+        worst_node_sev = 3 if node_indet else 0
+        worst_node_mode: str | None = None
+
+        for rk in sorted(ninfo.get("resources", {})):
+            per_mode_res = [(m, mode_reports[m]["nodes"][nid]["resources"][rk]) for m in eval_modes]
+            worst_m, worst_r = min(per_mode_res, key=_res_worst_key)
+            merged_res = dict(worst_r)
+            merged_res["governing_mode"] = worst_m
+            merged_res["by_mode"] = {m: mode_node_margins[m][nid][rk] for m in eval_modes}
+            ninfo["resources"][rk] = merged_res
+
+            util = merged_res.get("utilization_pct")
+            if util is not None and (max_node_util is None or float(util) > max_node_util):
+                max_node_util = float(util)
+            rsev = _STATUS_SEVERITY.get(str(merged_res.get("status") or "within"), 0)
+            if rsev > worst_node_sev or worst_node_mode is None:
+                worst_node_sev = max(worst_node_sev, rsev)
+                worst_node_mode = worst_m
+
+            # Carry EVERY mode's over/reserve finding with explicit mode, node, resource, margin & severity!
+            for m, mr in per_mode_res:
+                st = str(mr.get("status") or "within")
+                if st in ("over", "reserve"):
+                    is_over = st == "over"
+                    limit_label = "capacity" if is_over else "usable limit"
+                    limit_val = mr["capacity"] if is_over else mr["usable"]
+                    per_mode_cap_findings.append(
+                        {
+                            "code": "CD-001" if is_over else "CD-002",
+                            "severity": "error" if is_over else "warning",
+                            "mode": m,
+                            "element_id": nid,
+                            "element_name": ninfo["name"],
+                            "resource": rk,
+                            "load": mr["load"],
+                            "usable": mr["usable"],
+                            "capacity": mr["capacity"],
+                            "margin": mr["margin"],
+                            "message": (
+                                f"[mode={m}] Node '{ninfo['name']}' resource '{rk}' load {mr['load']} "
+                                f"exceeds {limit_label} ({limit_val}, margin {mr['margin']})."
+                            ),
+                            "remediation": "Reduce active demand in this mode, redeploy functions, or increase node capacity.",
+                        }
+                    )
+
+        inv_sev = {0: "within", 1: "reserve", 2: "over", 3: "unknown"}
+        ninfo["status"] = inv_sev[worst_node_sev]
+        ninfo["governing_mode"] = worst_node_mode
+        if ninfo["status"] == "over":
+            nodes_over += 1
+
+    # 4b. Evaluate each latency chain against its OWN declared mode's isolated report!
     for cname, cdef in sorted((resource_study.get("latency_chains") or {}).items()):
         chain_mode = _resolve_mode_for_chain(cname, cdef, mapping_spec, declared_modes)
-        mode_study = _build_study_for_mode(chain_mode)
-        mode_cd = codesign.evaluate(bundle.root_context, mode_study)
-        cd_report["chains"][cname] = mode_cd["chains"][cname]
+        if chain_mode in mode_reports:
+            cd_report["chains"][cname] = copy.deepcopy(mode_reports[chain_mode]["chains"][cname])
+        else:
+            mode_cd = codesign.evaluate(bundle.root_context, _build_study_for_mode(chain_mode or eval_modes[0]))
+            cd_report["chains"][cname] = mode_cd["chains"][cname]
         cd_report["chains"][cname]["mode"] = chain_mode
 
-    # Recompute chain summary & findings consistently from mode-isolated chain evaluations
+    # Mark chains referencing indeterminate wcet_ms functions strictly unknown (never zero-substituted!)
     indeterminate_wcet_fns = {eid for eid, m in indeterminate_targets if m == "wcet_ms"}
     for cname, cinfo in cd_report["chains"].items():
         chain_fns = set((resource_study.get("latency_chains") or {}).get(cname, {}).get("functions", []))
@@ -855,14 +978,18 @@ def evaluate_federated_codesign(
             cinfo["slack_ms"] = None
             cinfo["indeterminate_functions"] = sorted(chain_fns & indeterminate_wcet_fns)
 
-    # Refresh CD-003 latency chain findings & summary after mode-isolated chain updates
-    cd_report["findings"] = [f for f in cd_report["findings"] if f.get("code") != "CD-003"]
+    # Refresh CD-001, CD-002 (per-mode node capacities) and CD-003 (mode-isolated chains) without losing link/route findings!
+    base_non_cap_findings = [
+        f for f in cd_report["findings"] if f.get("code") not in ("CD-001", "CD-002", "CD-003")
+    ]
+    chain_findings: list[dict[str, Any]] = []
     for cname, cinfo in sorted(cd_report["chains"].items()):
         if cinfo.get("status") == "missed":
-            cd_report["findings"].append(
+            chain_findings.append(
                 {
                     "code": "CD-003",
                     "severity": "error",
+                    "mode": cinfo.get("mode"),
                     "element_id": cname,
                     "element_name": cinfo.get("label", cname),
                     "message": (
@@ -872,33 +999,20 @@ def evaluate_federated_codesign(
                     "remediation": "Reduce step execution time or adjust physical deployment.",
                 }
             )
+
+    cd_report["findings"] = [*base_non_cap_findings, *per_mode_cap_findings, *chain_findings]
     err_c = sum(1 for f in cd_report["findings"] if f.get("severity") == "error")
     warn_c = sum(1 for f in cd_report["findings"] if f.get("severity") == "warning")
     info_c = sum(1 for f in cd_report["findings"] if f.get("severity") == "info")
     cd_report["counts"] = {"error": err_c, "warning": warn_c, "info": info_c, "total": len(cd_report["findings"])}
 
     slacks = [c["slack_ms"] for c in cd_report["chains"].values() if c.get("slack_ms") is not None]
+    cd_report["summary"]["nodes_over"] = nodes_over
+    cd_report["summary"]["max_node_utilization_pct"] = max_node_util
     cd_report["summary"]["chains_met"] = sum(1 for c in cd_report["chains"].values() if c.get("status") == "met")
     cd_report["summary"]["chains_missed"] = sum(1 for c in cd_report["chains"].values() if c.get("status") == "missed")
     cd_report["summary"]["chains_unknown"] = sum(1 for c in cd_report["chains"].values() if c.get("status") == "unknown")
     cd_report["summary"]["worst_slack_ms"] = min(slacks) if slacks else None
-
-    # Mark any node hosting an indeterminate resource metric as unknown!
-    indeterminate_res_fns = {eid for eid, m in indeterminate_targets if m != "wcet_ms"}
-    if indeterminate_res_fns:
-        for ninfo in cd_report["nodes"].values():
-            if set(ninfo.get("functions", [])) & indeterminate_res_fns:
-                ninfo["status"] = "unknown"
-
-    # Compute per-mode isolated node loads (no simultaneous mutually exclusive provider double-counting!)
-    mode_node_loads: dict[str, dict[str, dict[str, float]]] = {}
-    for m in sorted(declared_modes):
-        mode_study = _build_study_for_mode(m)
-        m_cd = codesign.evaluate(bundle.root_context, mode_study)
-        mode_node_loads[m] = {
-            nid: {rk: float(rv["load"]) for rk, rv in ninfo.get("resources", {}).items()}
-            for nid, ninfo in sorted(m_cd["nodes"].items())
-        }
 
     cd_passed = True
     if fail_on == "error" and cd_report["counts"]["error"]:
@@ -908,7 +1022,7 @@ def evaluate_federated_codesign(
     cd_report["fail_on"] = fail_on
     cd_report["passed"] = cd_passed
 
-    # Gate 5: Generic multi-product parametric budget reconciliation (checks EVERY product & mode!)
+    # Gate 5: Generic multi-product parametric budget reconciliation (kept distinct from graph feasibility!)
     reconciliation: list[dict[str, Any]] = []
     if budget_spec is not None and budget_spec.get("schema_version") == 2:
         for prod_id, prod in sorted((budget_spec.get("products") or {}).items()):
@@ -927,6 +1041,9 @@ def evaluate_federated_codesign(
                             "federated_graph_ms": None,
                             "delta_ms": None,
                             "status": "unmapped_chain",
+                            "policy": eff_rec_policy,
+                            "advisory": eff_rec_policy == "advisory",
+                            "excluded_from_recommendation": False,
                         }
                     )
                     continue
@@ -935,20 +1052,61 @@ def evaluate_federated_codesign(
                 if graph_ms is None or chain_info.get("status") == "unknown":
                     diff_ms: float | None = None
                     rec_status = "indeterminate"
+                    excluded = True
                 else:
                     diff_ms = _round6(float(graph_ms) - param_ms)
-                    rec_status = "reconciled" if abs(diff_ms) < 1e-6 else "disagreement"
-                reconciliation.append(
-                    {
-                        "product": prod_id,
-                        "mode": mname,
-                        "chain": cname,
-                        "parametric_ms": param_ms,
-                        "federated_graph_ms": graph_ms,
-                        "delta_ms": diff_ms,
-                        "status": rec_status,
-                    }
-                )
+                    if abs(diff_ms) < 1e-6:
+                        rec_status = "reconciled"
+                        excluded = False
+                    elif eff_rec_policy == "advisory":
+                        rec_status = "advisory_difference"
+                        excluded = False
+                    else:
+                        rec_status = "disagreement"
+                        excluded = True
+                row_rec: dict[str, Any] = {
+                    "product": prod_id,
+                    "mode": mname,
+                    "chain": cname,
+                    "parametric_ms": param_ms,
+                    "federated_graph_ms": graph_ms,
+                    "delta_ms": diff_ms,
+                    "status": rec_status,
+                    "policy": eff_rec_policy,
+                    "advisory": eff_rec_policy == "advisory",
+                    "excluded_from_recommendation": excluded,
+                }
+                if rec_note and eff_rec_policy == "advisory":
+                    row_rec["note"] = rec_note
+                reconciliation.append(row_rec)
+
+    excluded_from_recommendation = [
+        {
+            "product": r["product"],
+            "mode": r["mode"],
+            "chain": r["chain"],
+            "parametric_ms": r["parametric_ms"],
+            "federated_graph_ms": r["federated_graph_ms"],
+            "delta_ms": r["delta_ms"],
+            "reason": (
+                "Indeterminate cross-model latency comparison"
+                if r["status"] == "indeterminate"
+                else "Unresolved cross-model disagreement between parametric budget and federated graph"
+            ),
+        }
+        for r in reconciliation
+        if r.get("excluded_from_recommendation")
+    ]
+    if not reconciliation:
+        reconciliation_status = "not_applicable"
+    elif any(r["status"] == "indeterminate" for r in reconciliation):
+        reconciliation_status = "indeterminate"
+    elif any(r["status"] == "disagreement" for r in reconciliation):
+        reconciliation_status = "disagreement"
+    elif any(r["status"] == "advisory_difference" for r in reconciliation):
+        reconciliation_status = "advisory_difference"
+    else:
+        reconciliation_status = "reconciled"
 
     # Label baseline-only unrefined functions transparently when partial coverage is used
     mapped_fn_metrics = {(s, m) for s, m, _ in resolved_mode_values}
@@ -962,13 +1120,19 @@ def evaluate_federated_codesign(
             function_sources[fn_id] = "baseline_estimate_unrefined"
 
     is_indeterminate = bool(indeterminate_findings) or cd_report["summary"]["chains_unknown"] > 0
-    passed = (not is_indeterminate) and bool(cd_report["passed"])
+    graph_feasible = (not is_indeterminate) and bool(cd_report["passed"])
+    passed = graph_feasible
+    recommendation_eligible = graph_feasible and not excluded_from_recommendation
     status = "indeterminate" if is_indeterminate else ("passed" if passed else "failed")
 
     return {
         "schema_version": MAPPING_SCHEMA_VERSION,
         "status": status,
         "passed": passed,
+        "graph_feasible": graph_feasible,
+        "recommendation_eligible": recommendation_eligible,
+        "reconciliation_status": reconciliation_status,
+        "excluded_from_recommendation": excluded_from_recommendation,
         "indeterminate": is_indeterminate,
         "partial_coverage": eff_coverage_mode == "partial",
         "model_digest": bundle.model_digest,
@@ -983,6 +1147,7 @@ def evaluate_federated_codesign(
         "function_sources": function_sources,
         "mode_capacity": mode_demands,
         "mode_node_loads": mode_node_loads,
+        "mode_node_margins": mode_node_margins,
         "codesign": cd_report,
         "reconciliation": reconciliation,
     }
@@ -1000,6 +1165,7 @@ def evaluate_federated_project(
     overrides: dict[str, Any] | None = None,
     fail_on: str = "error",
     coverage_mode: str | None = None,
+    reconciliation_policy: str | None = None,
 ) -> dict[str, Any]:
     """Load a federated project and run cross-boundary co-design evaluation."""
     from . import guided
@@ -1022,13 +1188,18 @@ def evaluate_federated_project(
         overrides=overrides,
         fail_on=fail_on,
         coverage_mode=coverage_mode,
+        reconciliation_policy=reconciliation_policy,
     )
 
 
 def format_text(report: dict[str, Any]) -> str:
     """Format a federated co-design report for terminal output."""
     lines = [
-        f"Federated HW/SW Co-Design — status={report['status']} passed={report['passed']}",
+        (
+            f"Federated HW/SW Co-Design — status={report['status']} passed={report['passed']} "
+            f"graph_feasible={report.get('graph_feasible')} reconciliation={report.get('reconciliation_status')} "
+            f"recommendation_eligible={report.get('recommendation_eligible')}"
+        ),
         f"  model_digest:      {report['model_digest']}",
         f"  federation_digest: {report['federation_digest']}",
         f"  analysis_digest:   {report['analysis_digest']}",
@@ -1041,8 +1212,21 @@ def format_text(report: dict[str, Any]) -> str:
         lines.append("  Indeterminate findings:")
         for f in report["indeterminate_findings"]:
             lines.append(f"    - [{f['code']}] {f['message']}")
+    if report.get("excluded_from_recommendation"):
+        lines.append("  Excluded from automatic recommendation (cross-model disagreement):")
+        for ex in report["excluded_from_recommendation"]:
+            lines.append(
+                f"    - {ex['product']} / {ex['mode']} ({ex['chain']}): "
+                f"parametric={ex['parametric_ms']} ms vs graph={ex['federated_graph_ms']} ms ({ex['reason']})"
+            )
     cd = report.get("codesign")
     if isinstance(cd, dict):
+        lines.append("  Node capacities (worst applicable mode):")
+        for ninfo in cd.get("nodes", {}).values():
+            lines.append(
+                f"    - {ninfo.get('name')}: status={ninfo.get('status')} "
+                f"(governing_mode={ninfo.get('governing_mode')})"
+            )
         lines.append("  Latency chains:")
         for cname, cdata in cd.get("chains", {}).items():
             lines.append(

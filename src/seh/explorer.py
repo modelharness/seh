@@ -148,7 +148,12 @@ def brief(data):
         ])
         if fed.get("budget_evaluation"):
             be = fed["budget_evaluation"]
-            lines.append(f"Budget status: {be['status']} (passed={be['passed']}, analysis_digest={be['analysis_digest']})")
+            lines.append(
+                f"Budget status: {be['status']} (graph_feasible={be.get('graph_feasible')}, "
+                f"reconciliation={be.get('reconciliation_status')}, "
+                f"recommendation_eligible={be.get('recommendation_eligible')}, "
+                f"analysis_digest={be['analysis_digest']})"
+            )
         if fed.get("impact"):
             imp = fed["impact"]
             lines.append(
@@ -648,6 +653,16 @@ def generate(root, args):
                 codesign_errors=cd_errors,
                 codesign_worst_slack_ms=data["codesign"]["summary"]["worst_slack_ms"] if "codesign" in data else None,
                 federation_status=data["federation"]["status"] if "federation" in data else None,
+                reconciliation_status=(
+                    data["federation"]["budget_evaluation"].get("reconciliation_status")
+                    if "federation" in data and data["federation"].get("budget_evaluation")
+                    else None
+                ),
+                recommendation_eligible=(
+                    data["federation"]["budget_evaluation"].get("recommendation_eligible")
+                    if "federation" in data and data["federation"].get("budget_evaluation")
+                    else None
+                ),
                 active_requirements=len(data["traces"]), four_layer_requirements=sum(t["all_layers"] for t in data["traces"]),
                 model_digest=data["model_digest"], evidence_digest=data["evidence_digest"],
                 federation_digest=data.get("federation_digest"),

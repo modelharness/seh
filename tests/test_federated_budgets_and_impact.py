@@ -632,11 +632,12 @@ def _render_dom_headless(browser: str, html_path: Path, fragment: str, tmp_path:
         [browser, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={ud}", "--dump-dom", uri],
         check=False,
         capture_output=True,
-        text=True,
         timeout=30,
     )
-    assert res.returncode == 0, f"Headless browser render failed: {res.stderr}"
-    return res.stdout
+    stderr_text = res.stderr.decode("utf-8", errors="replace") if res.stderr else ""
+    assert res.returncode == 0, f"Headless browser render failed (rc={res.returncode}): {stderr_text}"
+    assert res.stdout is not None and len(res.stdout) > 0, f"Empty browser stdout; stderr={stderr_text}"
+    return res.stdout.decode("utf-8")
 
 
 def test_r1_unit_invariance_mode_isolation_order_invariance_and_required_coverage(tmp_path: Path) -> None:
@@ -911,11 +912,207 @@ def test_r3_r5_r7_explorer_blocked_strict_impact_separation_and_real_browser_ren
     assert {v["variant_id"] for v in imp_common["affected_variants"]} == {"Essential", "Neural", "Flex"}
     assert all(v["retained_unaffected_modes"] == [] for v in imp_common["affected_variants"])
 
-    # 4. R7: Real headless browser DOM check (when Chrome/Edge is available on the host!)
+
+def test_r7_headless_browser_rendered_dom_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Item 3 & R7: Real headless browser DOM render decoded explicitly as UTF-8 (safe under cp1252 / PYTHONUTF8=0); explicit skip if missing."""
     browser = _find_headless_browser()
-    if browser:
-        dom_blk = _render_dom_headless(browser, proj_blk / "reports/blocked-exp/index.html", "Federation", tmp_path)
-        assert "ENGINEERING ASSESSMENT: BLOCKED" in dom_blk
-        assert "Quarantined boundary contracts" in dom_blk
-        assert '<th scope="col">' in dom_blk
+    if not browser:
+        pytest.skip("No headless Chromium/Edge browser available on this host")
+    proj_blk = _stage_core_federated_project(tmp_path / "blk", incompatible_item=True)
+    rc = cli.main(
+        [
+            "explore",
+            "--project-root",
+            str(proj_blk),
+            "--records",
+            "needs/generic-system.json",
+            "--resources",
+            "config/study.json",
+            "--mapping",
+            "config/mapping.json",
+            "--strict",
+            "--output",
+            "reports/blocked-exp",
+            "--json",
+        ]
+    )
+    assert rc == 1
+    capsys.readouterr()
+    dom_blk = _render_dom_headless(browser, proj_blk / "reports/blocked-exp/index.html", "Federation", tmp_path)
+    assert "ENGINEERING ASSESSMENT: BLOCKED" in dom_blk
+    assert "Quarantined boundary contracts" in dom_blk
+    assert '<th scope="col">' in dom_blk
+
+
+def test_multimode_capacity_overload_mutually_exclusive_feasibility_and_consumers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Item 1 (review-48defd8): Multi-mode overload cannot be masked by a second mapping; mutually exclusive modes don't double-sum; CLI/impact/Explorer agree."""
+    import copy
+
+    from seh.backends import load_federated_bundle
+
+    proj = _stage_core_federated_project(tmp_path)
+    study = json.loads((proj / "config/study.json").read_text(encoding="utf-8"))
+    mapping = json.loads((proj / "config/mapping.json").read_text(encoding="utf-8"))
+    variants = json.loads((proj / "config/variants.json").read_text(encoding="utf-8"))
+    records = json.loads((proj / "needs/generic-system.json").read_text(encoding="utf-8"))
+    bundle = load_federated_bundle(proj, records=records)
+
+    # Set Node 2 capacity to 120 MMAC/s (102 usable) and old Capella estimate to 70 MMAC/s; SysML DNN demand is 140!
+    study_ov = copy.deepcopy(study)
+    study_ov["node_capacities"][NODE_2]["capacity"]["compute"] = 120.0
+    study_ov["function_demands"][FN_2]["demand"]["compute"] = 70.0
+
+    # 1. Single overloaded mode (DNN=140 > 120; MVDR=0, Everyday=0) MUST fail!
+    r_one = federation_budgets.evaluate_federated_codesign(bundle, study_ov, mapping, variants_spec=variants, fail_on="error")
+    assert r_one["passed"] is False
+    assert r_one["graph_feasible"] is False
+    assert r_one["codesign"]["nodes"][NODE_2]["resources"]["compute"]["load"] == pytest.approx(140.0)
+    assert r_one["codesign"]["nodes"][NODE_2]["resources"]["compute"]["margin"] == pytest.approx(-38.0)
+    assert r_one["codesign"]["nodes"][NODE_2]["resources"]["compute"]["status"] == "over"
+    assert r_one["codesign"]["nodes"][NODE_2]["resources"]["compute"]["governing_mode"] == "DNN"
+    # Resident SRAM (256 KiB) retained in inactive modes; active compute is 0.0 in inactive modes!
+    assert r_one["mode_node_loads"]["MVDR"][NODE_2]["compute"] == pytest.approx(0.0)
+    assert r_one["mode_node_loads"]["MVDR"][NODE_2]["sram"] == pytest.approx(256.0)
+    assert r_one["mode_node_loads"]["DNN"][NODE_2]["sram"] == pytest.approx(384.0)
+
+    # 2. Two overloaded modes (copy compute mapping to MVDR with distinct ID) MUST STILL FAIL — NEVER fall back to 70!
+    m_two = copy.deepcopy(mapping)
+    m_two["declared_modes"] = ["Everyday", "MVDR", "DNN"]
+    extra = copy.deepcopy(next(m for m in m_two["mappings"] if m["id"] == "map-fn2-compute"))
+    extra.update(id="map-fn2-compute-mvdr", mode="MVDR")
+    m_two["mappings"].append(extra)
+    r_two = federation_budgets.evaluate_federated_codesign(bundle, study_ov, m_two, variants_spec=variants, fail_on="error")
+    assert r_two["passed"] is False
+    assert r_two["codesign"]["nodes"][NODE_2]["resources"]["compute"]["load"] == pytest.approx(140.0)
+    assert r_two["codesign"]["nodes"][NODE_2]["resources"]["compute"]["margin"] == pytest.approx(-38.0)
+    assert r_two["codesign"]["nodes"][NODE_2]["resources"]["compute"]["status"] == "over"
+    cd001_modes = {f["mode"] for f in r_two["codesign"]["findings"] if f["code"] == "CD-001"}
+    assert cd001_modes == {"DNN", "MVDR"}
+
+    # 3. Order independence on two overloaded modes
+    m_two_rev = copy.deepcopy(m_two)
+    m_two_rev["mappings"].reverse()
+    r_two_rev = federation_budgets.evaluate_federated_codesign(bundle, study_ov, m_two_rev, variants_spec=variants, fail_on="error")
+    assert r_two_rev["passed"] == r_two["passed"] is False
+    assert r_two_rev["codesign"]["nodes"][NODE_2]["resources"]["compute"]["margin"] == pytest.approx(-38.0)
+
+    # 4. Two independently feasible mutually exclusive modes whose sum exceeds capacity (60 + 60 = 120 > 100, usable=85) MUST PASS!
+    proj_excl = _stage_core_federated_project(tmp_path / "excl", compute_mmacs=60.0)
+    study_excl = json.loads((proj_excl / "config/study.json").read_text(encoding="utf-8"))
+    study_excl["node_capacities"][NODE_2]["capacity"]["compute"] = 100.0  # usable = 85.0
+    m_excl = json.loads((proj_excl / "config/mapping.json").read_text(encoding="utf-8"))
+    extra_excl = copy.deepcopy(next(m for m in m_excl["mappings"] if m["id"] == "map-fn2-compute"))
+    extra_excl.update(id="map-fn2-compute-mvdr", mode="MVDR")
+    m_excl["mappings"].append(extra_excl)
+    b_excl = load_federated_bundle(proj_excl, records=records)
+    r_excl = federation_budgets.evaluate_federated_codesign(b_excl, study_excl, m_excl, variants_spec=variants, fail_on="error")
+    assert r_excl["passed"] is True
+    assert r_excl["codesign"]["nodes"][NODE_2]["resources"]["compute"]["load"] == pytest.approx(60.0)
+    assert r_excl["codesign"]["nodes"][NODE_2]["resources"]["compute"]["margin"] == pytest.approx(25.0)
+    assert r_excl["codesign"]["nodes"][NODE_2]["resources"]["compute"]["status"] == "within"
+
+    # 5. CLI, Impact, and Explorer consumers all agree on the two-mode overload failure!
+    (proj / "config/study-ov.json").write_text(json.dumps(study_ov), encoding="utf-8")
+    (proj / "config/mapping-two.json").write_text(json.dumps(m_two), encoding="utf-8")
+    rc_cli = cli.main(
+        [
+            "codesign",
+            "--project-root",
+            str(proj),
+            "--study",
+            "config/study-ov.json",
+            "--mapping",
+            "config/mapping-two.json",
+            "--variants",
+            "config/variants.json",
+            "--json",
+        ]
+    )
+    assert rc_cli == 1
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["passed"] is False
+
+    imp = federation_impact.analyze_federated_impact(
+        proj,
+        "sub-act-step2",
+        study_path=Path("config/study-ov.json"),
+        mapping_path=Path("config/mapping-two.json"),
+        records_path=Path("needs/generic-system.json"),
+        variants_path=Path("config/variants.json"),
+    )
+    assert "REQ-002" in imp["violated_requirements"]
+    assert any("DNN" in msg and "MVDR" in msg for msg in imp["violated_requirements"]["REQ-002"])
+
+    rc_exp = cli.main(
+        [
+            "explore",
+            "--project-root",
+            str(proj),
+            "--records",
+            "needs/generic-system.json",
+            "--resources",
+            "config/study-ov.json",
+            "--mapping",
+            "config/mapping-two.json",
+            "--strict",
+            "--output",
+            "reports/ov-exp",
+            "--json",
+        ]
+    )
+    assert rc_exp == 1
+    exp_out = json.loads(capsys.readouterr().out)
+    assert exp_out["passed"] is False
+    assert exp_out["engineering_assessment"] == "failed"
+
+
+def test_reconciliation_strict_disagreement_vs_advisory_with_passing_graph(tmp_path: Path) -> None:
+    """Item 2 (review-48defd8): Keep graph feasibility separate from cross-model agreement; exclude strict disagreements, allow advisory."""
+    import copy
+
+    from seh.backends import load_federated_bundle
+
+    proj = _stage_core_federated_project(tmp_path)  # Baseline 8.0 ms <= 10.0 ms -> passing graph!
+    study = json.loads((proj / "config/study.json").read_text(encoding="utf-8"))
+    mapping = json.loads((proj / "config/mapping.json").read_text(encoding="utf-8"))
+    mapping["declared_modes"] = ["Everyday", "DNN"]
+    mapping["mode_chains"] = {"Everyday": "BYPASS-CHAIN", "DNN": "DNN-CHAIN"}
+    records = json.loads((proj / "needs/generic-system.json").read_text(encoding="utf-8"))
+    bundle = load_federated_bundle(proj, records=records)
+
+    budget_disagree = {
+        "schema_version": 2,
+        "products": {
+            "Neural": {"modes": {"DNN": {"latency_ms": 8.0}}},
+            "Flex": {"modes": {"DNN": {"latency_ms": 111.0}}},
+        },
+    }
+
+    # 1. Strict equivalent (default): graph_feasible=True, reconciliation_status='disagreement', Flex/DNN excluded from recommendation!
+    r_strict = federation_budgets.evaluate_federated_codesign(
+        bundle, study, copy.deepcopy(mapping), budget_spec=budget_disagree
+    )
+    assert r_strict["graph_feasible"] is True
+    assert r_strict["passed"] is True
+    assert r_strict["reconciliation_status"] == "disagreement"
+    assert r_strict["recommendation_eligible"] is False
+    assert len(r_strict["excluded_from_recommendation"]) == 1
+    assert r_strict["excluded_from_recommendation"][0]["product"] == "Flex"
+    assert r_strict["excluded_from_recommendation"][0]["mode"] == "DNN"
+
+    # 2. Advisory comparison (estimates intentionally differ): graph_feasible=True, reconciliation_status='advisory_difference', NOT excluded!
+    m_adv = copy.deepcopy(mapping)
+    m_adv["reconciliation_policy"] = "advisory"
+    m_adv["reconciliation_note"] = "Parametric placeholder intentionally differs during early trade exploration."
+    r_adv = federation_budgets.evaluate_federated_codesign(bundle, study, m_adv, budget_spec=budget_disagree)
+    assert r_adv["graph_feasible"] is True
+    assert r_adv["reconciliation_status"] == "advisory_difference"
+    assert r_adv["recommendation_eligible"] is True
+    assert r_adv["excluded_from_recommendation"] == []
+    assert r_adv["analysis_digest"] != r_strict["analysis_digest"]
+    flex_row = next(r for r in r_adv["reconciliation"] if r["product"] == "Flex")
+    assert flex_row["advisory"] is True
+    assert flex_row["note"] == m_adv["reconciliation_note"]
 
