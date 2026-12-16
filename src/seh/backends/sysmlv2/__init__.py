@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .backend import SysMLv2Backend, get_resolved_model
 from .diff import diff_graphs
-from .kerml_expr import ExprEvalError, Quantity, evaluate_expression, quantity_to_python
+from .kerml_expr import ExprEvalError, Quantity, evaluate_expression, extract_expression_refs, quantity_to_python
 from .kerml_units import (
     convert_unit,
     is_standard_library_import,
@@ -53,6 +53,7 @@ __all__ = [
     "create_kpar",
     "diff_graphs",
     "evaluate_expression",
+    "extract_expression_refs",
     "get_resolved_model",
     "is_standard_library_import",
     "is_standard_library_type",

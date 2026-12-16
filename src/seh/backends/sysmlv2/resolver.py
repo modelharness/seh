@@ -23,6 +23,7 @@ from .kerml_expr import (
     ExprEvalError,
     Quantity,
     evaluate_expression,
+    extract_expression_refs,
     quantity_to_python,
 )
 from .kerml_units import is_standard_library_type
@@ -45,6 +46,7 @@ class SymbolEntry:
     attributes: dict[str, Any] = field(default_factory=dict)
     units: dict[str, str] = field(default_factory=dict)
     expressions: dict[str, str] = field(default_factory=dict)
+    expression_spans: dict[str, Span] = field(default_factory=dict)
     resolved_types: list[str] = field(default_factory=list)
     resolved_specializes: list[str] = field(default_factory=list)
     resolved_redefines: list[str] = field(default_factory=list)
@@ -52,6 +54,7 @@ class SymbolEntry:
     inherited_attributes: list[str] = field(default_factory=list)
     redefined_attributes: set[str] = field(default_factory=set)
     inherited_ports: list[dict[str, Any]] = field(default_factory=list)
+    evaluated_constraints: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -463,6 +466,8 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             if attr_name:
                 if node.props.get("is_expression"):
                     parent_sym.expressions[attr_name] = str(node.value)
+                    if isinstance(node.props.get("expr_span"), Span):
+                        parent_sym.expression_spans[attr_name] = node.props["expr_span"]
                 parent_sym.attributes[attr_name] = node.value
                 if node.unit:
                     parent_sym.units[attr_name] = node.unit
@@ -565,6 +570,7 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
         return uid
 
     # Pass 2: Resolve typing (:), specialization (:>), redefinition (:>>), cycles, and inheritance.
+    unresolved_type_symbols: set[str] = set()
     for sym in symbols.values():
         scope_imports = _active_imports(sym.scope, imports_by_scope)
         type_spans = sym.node.ref_spans.get("typed_by", [])
@@ -574,6 +580,7 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             sp = type_spans[idx_t] if idx_t < len(type_spans) else None
             tid = resolve_and_track(tref, sym.scope, sp, "typed_by")
             if tid is None:
+                unresolved_type_symbols.add(sym.id)
                 semantic_diags.append(
                     SemanticDiagnostic(
                         code="SYS-002",
@@ -595,6 +602,7 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             sp = spec_spans[idx_s] if idx_s < len(spec_spans) else None
             sid = resolve_and_track(sref, sym.scope, sp, "specializes")
             if sid is None:
+                unresolved_type_symbols.add(sym.id)
                 semantic_diags.append(
                     SemanticDiagnostic(
                         code="SYS-002",
@@ -1111,98 +1119,339 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
                     )
                 )
 
-    # Evaluate constraint / assert constraint / require constraint usages
-    for sym in symbols.values():
-        if sym.kind == "constraint" and not sym.is_definition:
-            asserted = ("assert" in sym.node.modifiers) or ("require" in sym.node.modifiers)
-            negated = "not" in sym.node.modifiers
-            cons_expr, lit_val, _, is_expr = _find_body_expr(sym)
-            if not is_expr and lit_val is None:
+    # Index expression identifier & calc-call references for safe renaming/LSP (P2.1).
+    indexed_expr_ref_keys: set[tuple[str, int, int, str]] = set()
+
+    def _index_expression_refs(
+        expr_str: str,
+        expr_span: Span | None,
+        owner_sym: SymbolEntry,
+        shadowed_names: set[str],
+    ) -> None:
+        if expr_span is None:
+            return
+        src_text = source_texts.get(expr_span.file, "")
+        if not src_text:
+            return
+        # Match the trimmed slice start offset inside the original source file
+        raw_slice = src_text[expr_span.start : expr_span.end]
+        lead_ws = len(raw_slice) - len(raw_slice.lstrip())
+        base_offset = expr_span.start + lead_ws
+        trimmed = raw_slice.strip()
+        if not trimmed:
+            return
+
+        for ref_name, rel_start, rel_end, ref_kind in extract_expression_refs(trimmed):
+            abs_start = base_offset + rel_start
+            abs_end = base_offset + rel_end
+            sub_span = Span(
+                file=expr_span.file,
+                start=abs_start,
+                end=abs_end,
+                line=expr_span.line,
+                col=expr_span.col,
+                end_line=expr_span.end_line,
+                end_col=expr_span.end_col,
+            )
+            if ref_kind == "expr_calc":
+                for search_scope in (owner_sym.qualified_name, owner_sym.scope):
+                    uid, segs = resolve_ref_in_scope(
+                        symbols, by_qname, by_short, imports_by_scope, ref_name, search_scope
+                    )
+                    if uid is not None and segs:
+                        _record_expr_segs(sub_span, segs, "expr_calc")
+                        break
                 continue
-            try:
-                env = _gather_usage_bindings(sym, 0)
-                # Fill any default parameters from constraint def supertypes
-                for aid in sym.effective_supertypes:
-                    anc_sym = symbols.get(aid)
-                    if anc_sym and anc_sym.kind == "constraint" and anc_sym.is_definition:
-                        for pnode in _collect_param_nodes(anc_sym):
-                            if pnode.name not in env and pnode.value is not None:
-                                if pnode.props.get("is_expression"):
-                                    env[pnode.name] = _eval_expr_in_sym(str(pnode.value), anc_sym, env, 1)
-                                else:
-                                    env[pnode.name] = _literal_to_eval_val(pnode.value, pnode.unit)
-                if is_expr and cons_expr is not None:
-                    eval_res = _eval_expr_in_sym(cons_expr, sym, env, 0)
-                else:
-                    eval_res = _literal_to_eval_val(lit_val, None)
-                if not isinstance(eval_res, bool):
-                    raise ExprEvalError(
-                        f"Constraint expression must evaluate to a boolean, got {type(eval_res).__name__}"
+
+            # Unqualified single identifier: respect parameter & local attribute shadowing
+            if "." not in ref_name and "::" not in ref_name:
+                if ref_name in shadowed_names or ref_name in owner_sym.attributes or ref_name in owner_sym.expressions:
+                    continue
+                # Check if shadowed by an enclosing symbol's attribute
+                shadowed_by_attr = False
+                cur_p = owner_sym.parent_id
+                while cur_p and cur_p in symbols:
+                    ps = symbols[cur_p]
+                    if ref_name in ps.attributes or ref_name in ps.expressions:
+                        shadowed_by_attr = True
+                        break
+                    cur_p = ps.parent_id
+                if shadowed_by_attr:
+                    continue
+                for search_scope in (owner_sym.qualified_name, owner_sym.scope):
+                    uid, segs = resolve_ref_in_scope(
+                        symbols, by_qname, by_short, imports_by_scope, ref_name, search_scope
                     )
-                effective_ok = (not eval_res) if negated else eval_res
-                status_str = "passed" if effective_ok else "failed"
-                sym.attributes["constraint_status"] = status_str
-                sym.attributes["asserted"] = asserted
-                sym.attributes["negated"] = negated
-                if cons_expr:
-                    sym.attributes["expression"] = cons_expr
-                constraint_results.append(
-                    {
-                        "id": sym.id,
-                        "qualified_name": sym.qualified_name,
-                        "name": sym.name,
-                        "asserted": asserted,
-                        "negated": negated,
-                        "status": status_str,
-                        "expression": cons_expr,
-                        "span": sym.node.span.to_dict(),
-                    }
-                )
-                if asserted and not effective_ok:
-                    semantic_diags.append(
-                        SemanticDiagnostic(
-                            code="SYS-010",
-                            severity="error",
-                            file=sym.node.span.file,
-                            line=sym.node.span.line,
-                            col=sym.node.span.col,
-                            element_id=sym.id,
-                            message=(
-                                f"Asserted constraint '{sym.qualified_name}' violated: "
-                                f"{'not (' + cons_expr + ')' if (negated and cons_expr) else (cons_expr or '<expr>')}"
-                            ),
+                    if uid is not None and segs:
+                        _record_expr_segs(sub_span, segs, "expr")
+                        break
+                continue
+
+            # Dotted feature chain (e.g. `host.E`, `dsp_stage.step1.wcet`): resolve longest symbol prefix
+            if "." in ref_name:
+                parts = ref_name.split(".")
+                if parts[0] in shadowed_names:
+                    continue
+                for k in range(len(parts), 0, -1):
+                    cand_prefix = ".".join(parts[:k])
+                    found_uid: str | None = None
+                    found_segs: list[tuple[str, str]] = []
+                    for search_scope in (owner_sym.qualified_name, owner_sym.scope):
+                        uid, segs = resolve_ref_in_scope(
+                            symbols, by_qname, by_short, imports_by_scope, cand_prefix, search_scope
                         )
-                    )
-            except ExprEvalError as exc:
-                sym.attributes["constraint_status"] = "error"
-                sym.attributes["asserted"] = asserted
-                sym.attributes["error"] = str(exc)
-                if cons_expr:
-                    sym.attributes["expression"] = cons_expr
-                constraint_results.append(
-                    {
-                        "id": sym.id,
-                        "qualified_name": sym.qualified_name,
-                        "name": sym.name,
-                        "asserted": asserted,
-                        "negated": negated,
-                        "status": "error",
-                        "expression": cons_expr,
-                        "error": str(exc),
-                        "span": sym.node.span.to_dict(),
-                    }
+                        if uid is not None and segs:
+                            found_uid = uid
+                            found_segs = segs
+                            break
+                    if found_uid is not None:
+                        # Narrow span to the resolved symbol prefix segments only (leave trailing `.attr` untouched!)
+                        parsed_segs = _split_ref_segments(src_text, sub_span)
+                        if len(parsed_segs) >= len(found_segs):
+                            prefix_end = parsed_segs[len(found_segs) - 1][2]
+                            prefix_span = Span(
+                                file=expr_span.file,
+                                start=abs_start,
+                                end=prefix_end,
+                                line=expr_span.line,
+                                col=expr_span.col,
+                                end_line=expr_span.end_line,
+                                end_col=expr_span.end_col,
+                            )
+                            _record_expr_segs(prefix_span, found_segs, "expr")
+                        break
+                continue
+
+            # Qualified `Pkg::Sym` reference
+            for search_scope in (owner_sym.qualified_name, owner_sym.scope):
+                uid, segs = resolve_ref_in_scope(
+                    symbols, by_qname, by_short, imports_by_scope, ref_name, search_scope
                 )
+                if uid is not None and segs:
+                    _record_expr_segs(sub_span, segs, "expr")
+                    break
+
+    def _record_expr_segs(span: Span, seg_targets: list[tuple[str, str]], ref_kind: str) -> None:
+        src_text = source_texts.get(span.file, "")
+        if not src_text:
+            return
+        parsed_segs = _split_ref_segments(src_text, span)
+        if len(parsed_segs) == len(seg_targets):
+            pairs = list(zip(parsed_segs, seg_targets))
+        elif parsed_segs and len(seg_targets) == 1:
+            pairs = [(parsed_segs[-1], seg_targets[0])]
+        else:
+            return
+        for (_, s_start, s_end, _), (_, tgt_id) in pairs:
+            key = (span.file, s_start, s_end, tgt_id)
+            if key in indexed_expr_ref_keys:
+                continue
+            indexed_expr_ref_keys.add(key)
+            references.append(
+                RefOccurrence(
+                    target_id=tgt_id,
+                    file=span.file,
+                    start=s_start,
+                    end=s_end,
+                    raw_text=src_text[s_start:s_end],
+                    ref_kind=ref_kind,
+                )
+            )
+
+    for sym in symbols.values():
+        param_shadow = {p.name for p in _collect_param_nodes(sym)}
+        for aname, aspan in sym.expression_spans.items():
+            if aname in sym.expressions:
+                _index_expression_refs(sym.expressions[aname], aspan, sym, param_shadow)
+        for ch in sym.node.children:
+            if ch.kind in ("param", "assignment", "return_expr", "result_expr") and ch.props.get("is_expression"):
+                ch_span = ch.props.get("expr_span")
+                if isinstance(ch_span, Span):
+                    # Binding expressions on a usage evaluate in the usage's scope (not shadowed by def params)
+                    sh = param_shadow if sym.is_definition else set()
+                    _index_expression_refs(str(ch.value), ch_span, sym, sh)
+
+    # Evaluate constraint / assert constraint / require constraint usages:
+    # - Standalone / usage-owned constraints evaluate once in their owner context.
+    # - Definition-owned template constraints evaluate per concrete usage (including transitive specialization).
+    # - Missing bodies or unresolved constraint definition types stay visible as `indeterminate` + `SYS-011`.
+    def _eval_constraint_in_context(
+        c_sym: SymbolEntry,
+        eval_owner: SymbolEntry,
+        usage_id: str,
+    ) -> dict[str, Any]:
+        asserted = ("assert" in c_sym.node.modifiers) or ("require" in c_sym.node.modifiers)
+        negated = "not" in c_sym.node.modifiers
+        declaration_id = c_sym.id
+        result_id = declaration_id if usage_id == declaration_id else f"{usage_id}::{c_sym.name}"
+        base_rec: dict[str, Any] = {
+            "id": result_id,
+            "declaration_id": declaration_id,
+            "usage_id": usage_id,
+            "qualified_name": c_sym.qualified_name,
+            "name": c_sym.name,
+            "asserted": asserted,
+            "negated": negated,
+            "span": c_sym.node.span.to_dict(),
+        }
+
+        if c_sym.id in unresolved_type_symbols:
+            err_msg = f"Constraint '{c_sym.qualified_name}' references an unresolved constraint definition type"
+            if asserted:
                 semantic_diags.append(
                     SemanticDiagnostic(
                         code="SYS-011",
                         severity="error",
-                        file=sym.node.span.file,
-                        line=sym.node.span.line,
-                        col=sym.node.span.col,
-                        element_id=sym.id,
-                        message=f"Constraint '{sym.qualified_name}' evaluation error: {exc}",
+                        file=c_sym.node.span.file,
+                        line=c_sym.node.span.line,
+                        col=c_sym.node.span.col,
+                        element_id=result_id,
+                        message=err_msg,
                     )
                 )
+            return {**base_rec, "status": "indeterminate", "expression": None, "error": err_msg}
+
+        cons_expr, lit_val, _, is_expr = _find_body_expr(c_sym)
+        if not is_expr and lit_val is None:
+            if asserted:
+                err_msg = f"Asserted constraint '{c_sym.qualified_name}' has no evaluable body expression"
+                semantic_diags.append(
+                    SemanticDiagnostic(
+                        code="SYS-011",
+                        severity="error",
+                        file=c_sym.node.span.file,
+                        line=c_sym.node.span.line,
+                        col=c_sym.node.span.col,
+                        element_id=result_id,
+                        message=err_msg,
+                    )
+                )
+                return {**base_rec, "status": "indeterminate", "expression": None, "error": err_msg}
+            return {**base_rec, "status": "unevaluated", "expression": None}
+
+        try:
+            # Evaluate usage bindings (`in x = ...`) in eval_owner's context
+            env: dict[str, EvalValue] = {}
+            for ch in c_sym.node.children:
+                if ch.kind in ("param", "attribute", "feature", "assignment") and ch.name and ch.value is not None:
+                    if ch.props.get("is_expression"):
+                        env[ch.name] = _eval_expr_in_sym(str(ch.value), eval_owner, env, 1)
+                    else:
+                        env[ch.name] = _literal_to_eval_val(ch.value, ch.unit)
+            # Fill any default parameters from constraint def supertypes
+            for aid in c_sym.effective_supertypes:
+                anc_sym = symbols.get(aid)
+                if anc_sym and anc_sym.kind == "constraint" and anc_sym.is_definition:
+                    for pnode in _collect_param_nodes(anc_sym):
+                        if pnode.name not in env and pnode.value is not None:
+                            if pnode.props.get("is_expression"):
+                                env[pnode.name] = _eval_expr_in_sym(str(pnode.value), anc_sym, env, 1)
+                            else:
+                                env[pnode.name] = _literal_to_eval_val(pnode.value, pnode.unit)
+            if is_expr and cons_expr is not None:
+                eval_res = _eval_expr_in_sym(cons_expr, eval_owner, env, 0)
+            else:
+                eval_res = _literal_to_eval_val(lit_val, None)
+            if not isinstance(eval_res, bool):
+                raise ExprEvalError(
+                    f"Constraint expression must evaluate to a boolean, got {type(eval_res).__name__}"
+                )
+            effective_ok = (not eval_res) if negated else eval_res
+            status_str = "passed" if effective_ok else "failed"
+            if asserted and not effective_ok:
+                ctx_suffix = f" on usage '{usage_id}'" if usage_id != declaration_id else ""
+                semantic_diags.append(
+                    SemanticDiagnostic(
+                        code="SYS-010",
+                        severity="error",
+                        file=c_sym.node.span.file,
+                        line=c_sym.node.span.line,
+                        col=c_sym.node.span.col,
+                        element_id=result_id,
+                        message=(
+                            f"Asserted constraint '{c_sym.qualified_name}'{ctx_suffix} violated: "
+                            f"{'not (' + cons_expr + ')' if (negated and cons_expr) else (cons_expr or '<expr>')}"
+                        ),
+                    )
+                )
+            return {**base_rec, "status": status_str, "expression": cons_expr}
+        except ExprEvalError as exc:
+            err_msg = f"Constraint '{c_sym.qualified_name}' evaluation error: {exc}"
+            semantic_diags.append(
+                SemanticDiagnostic(
+                    code="SYS-011",
+                    severity="error",
+                    file=c_sym.node.span.file,
+                    line=c_sym.node.span.line,
+                    col=c_sym.node.span.col,
+                    element_id=result_id,
+                    message=err_msg,
+                )
+            )
+            return {**base_rec, "status": "error", "expression": cons_expr, "error": str(exc)}
+
+    def_constraints_by_owner: dict[str, list[SymbolEntry]] = {}
+    local_constraints_by_owner: dict[str, set[str]] = {}
+    for sym in symbols.values():
+        if sym.kind == "constraint" and not sym.is_definition:
+            parent_sym = symbols.get(sym.parent_id or "")
+            if parent_sym is not None:
+                local_constraints_by_owner.setdefault(parent_sym.id, set()).add(sym.name)
+            if parent_sym is not None and parent_sym.is_definition:
+                def_constraints_by_owner.setdefault(parent_sym.id, []).append(sym)
+                sym.attributes["is_template_constraint"] = True
+                sym.attributes["asserted"] = ("assert" in sym.node.modifiers) or ("require" in sym.node.modifiers)
+                sym.attributes["declaration_id"] = sym.id
+            else:
+                usage_id = (
+                    parent_sym.id
+                    if (parent_sym is not None and parent_sym.kind != "package")
+                    else sym.id
+                )
+                rec = _eval_constraint_in_context(sym, sym, usage_id)
+                sym.attributes["constraint_status"] = rec["status"]
+                sym.attributes["asserted"] = rec["asserted"]
+                sym.attributes["negated"] = rec["negated"]
+                sym.attributes["declaration_id"] = rec["declaration_id"]
+                sym.attributes["usage_id"] = rec["usage_id"]
+                if rec.get("expression"):
+                    sym.attributes["expression"] = rec["expression"]
+                if rec.get("error"):
+                    sym.attributes["error"] = rec["error"]
+                constraint_results.append(rec)
+
+    # Evaluate inherited definition-owned constraints in each concrete usage's context (P1.1)
+    instantiated_defs: set[str] = set()
+    for u_sym in symbols.values():
+        if u_sym.is_definition or u_sym.kind in ("package", "constraint", "calc") or not u_sym.effective_supertypes:
+            continue
+        seen_cnames = set(local_constraints_by_owner.get(u_sym.id, set()))
+        for aid in u_sym.effective_supertypes:
+            if aid in def_constraints_by_owner:
+                instantiated_defs.add(aid)
+            for c_sym in def_constraints_by_owner.get(aid, ()):
+                if c_sym.name in seen_cnames:
+                    continue
+                seen_cnames.add(c_sym.name)
+                rec = _eval_constraint_in_context(c_sym, u_sym, u_sym.id)
+                u_sym.evaluated_constraints.append(rec)
+                constraint_results.append(rec)
+
+    # For uninstantiated definitions with broken/empty asserted template constraints, keep them visible too
+    for def_id, c_list in def_constraints_by_owner.items():
+        if def_id in instantiated_defs:
+            continue
+        for c_sym in c_list:
+            asserted = ("assert" in c_sym.node.modifiers) or ("require" in c_sym.node.modifiers)
+            if not asserted:
+                continue
+            cons_expr, lit_val, _, is_expr = _find_body_expr(c_sym)
+            if c_sym.id in unresolved_type_symbols or (not is_expr and lit_val is None):
+                rec = _eval_constraint_in_context(c_sym, c_sym, c_sym.id)
+                c_sym.attributes["constraint_status"] = rec["status"]
+                if rec.get("error"):
+                    c_sym.attributes["error"] = rec["error"]
+                constraint_results.append(rec)
 
     def _first_span(node: SysMLNode, key: str) -> Span | None:
         spans = node.ref_spans.get(key)
@@ -1547,6 +1796,8 @@ def project_to_ir(
             attrs["inherited_attributes"] = list(sym.inherited_attributes)
         if sym.inherited_ports:
             attrs["inherited_ports"] = list(sym.inherited_ports)
+        if sym.evaluated_constraints:
+            attrs["evaluated_constraints"] = list(sym.evaluated_constraints)
         attrs["is_definition"] = sym.is_definition
         attrs["qualified_name"] = sym.qualified_name
         attrs["has_explicit_id"] = sym.has_explicit_id

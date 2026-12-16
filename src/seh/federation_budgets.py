@@ -55,7 +55,10 @@ def convert_unit(value: float, from_unit: str, to_unit: str) -> float:
 
 
 def _round6(val: float) -> float:
-    return round(float(val), 6)
+    fval = float(val)
+    if fval == 0.0 or abs(fval) >= 1e-3:
+        return round(fval, 6)
+    return fval
 
 
 def _canonical_metric_unit(metric: str, resource_study: dict[str, Any]) -> str | None:
@@ -1105,45 +1108,84 @@ def evaluate_federated_codesign(
             function_sources[fn_id] = "baseline_estimate_unrefined"
 
     # Gate 4: Collect & enforce asserted KerML/SysML v2 subsystem constraints (Phase B / FB-011)
+    # Includes both standalone/usage-owned constraints and per-usage inherited constraints (`evaluated_constraints`),
+    # preserving both `declaration_id` and `usage_id` and never dropping missing/indeterminate assertions.
     subsystem_constraints: list[dict[str, Any]] = []
     constraint_violations: list[dict[str, Any]] = []
+
+    def _record_constraint_entry(sub_mid: str, rec: dict[str, Any]) -> None:
+        subsystem_constraints.append(rec)
+        asserted = bool(rec.get("asserted"))
+        c_status = str(rec.get("status") or "")
+        if not asserted:
+            return
+        if c_status in ("error", "indeterminate", "unevaluated", ""):
+            indeterminate_findings.append(
+                {
+                    "code": "FB-011",
+                    "severity": "error",
+                    "mapping_id": None,
+                    "system_element_id": None,
+                    "declaration_id": rec.get("declaration_id"),
+                    "usage_id": rec.get("usage_id"),
+                    "message": (
+                        f"KerML asserted constraint '{sub_mid}:{rec['element_id']}' "
+                        f"(declaration={rec.get('declaration_id')}, usage={rec.get('usage_id')}) "
+                        f"is {c_status or 'missing'}: "
+                        f"{rec.get('error') or rec.get('expression') or 'missing evaluable body'}"
+                    ),
+                }
+            )
+        elif c_status == "failed":
+            constraint_violations.append(rec)
+
     for sub_mid, sub_graph in sorted(bundle.subsystem_graphs.items()):
         for eid, elem in sorted(sub_graph.elements.items()):
-            if elem.get("category") != "constraint":
-                continue
             attrs = elem.get("attributes") or {}
-            if attrs.get("is_definition"):
+            # 4a. Standalone / usage-owned constraint elements
+            if elem.get("category") == "constraint" and not attrs.get("is_definition"):
+                is_template = bool(attrs.get("is_template_constraint"))
+                c_status = attrs.get("constraint_status")
+                asserted = bool(attrs.get("asserted"))
+                if is_template and not c_status:
+                    # Template constraint on a definition is evaluated per concrete usage below
+                    continue
+                if not c_status and not asserted:
+                    continue
+                rec: dict[str, Any] = {
+                    "model_id": sub_mid,
+                    "element_id": eid,
+                    "declaration_id": str(attrs.get("declaration_id") or eid),
+                    "usage_id": str(attrs.get("usage_id") or eid),
+                    "name": elem.get("name", eid),
+                    "asserted": asserted,
+                    "status": str(c_status or "indeterminate"),
+                    "expression": attrs.get("expression"),
+                }
+                if attrs.get("error"):
+                    rec["error"] = str(attrs["error"])
+                elif not c_status and asserted:
+                    rec["error"] = "Asserted constraint missing evaluation status"
+                _record_constraint_entry(sub_mid, rec)
                 continue
-            c_status = attrs.get("constraint_status")
-            if not c_status:
-                continue
-            asserted = bool(attrs.get("asserted"))
-            rec: dict[str, Any] = {
-                "model_id": sub_mid,
-                "element_id": eid,
-                "name": elem.get("name", eid),
-                "asserted": asserted,
-                "status": str(c_status),
-                "expression": attrs.get("expression"),
-            }
-            if attrs.get("error"):
-                rec["error"] = str(attrs["error"])
-            subsystem_constraints.append(rec)
-            if asserted and c_status == "error":
-                indeterminate_findings.append(
-                    {
-                        "code": "FB-011",
-                        "severity": "error",
-                        "mapping_id": None,
-                        "system_element_id": None,
-                        "message": (
-                            f"KerML constraint evaluation error in '{sub_mid}:{eid}': "
-                            f"{attrs.get('error') or attrs.get('expression')}"
-                        ),
-                    }
-                )
-            elif asserted and c_status == "failed":
-                constraint_violations.append(rec)
+
+            # 4b. Inherited per-usage evaluated constraints projected on concrete usages
+            for ev in attrs.get("evaluated_constraints") or ():
+                if not isinstance(ev, dict):
+                    continue
+                ev_rec: dict[str, Any] = {
+                    "model_id": sub_mid,
+                    "element_id": str(ev.get("id") or f"{eid}::{ev.get('name', 'constraint')}"),
+                    "declaration_id": str(ev.get("declaration_id") or ""),
+                    "usage_id": str(ev.get("usage_id") or eid),
+                    "name": str(ev.get("name") or ""),
+                    "asserted": bool(ev.get("asserted")),
+                    "status": str(ev.get("status") or "indeterminate"),
+                    "expression": ev.get("expression"),
+                }
+                if ev.get("error"):
+                    ev_rec["error"] = str(ev["error"])
+                _record_constraint_entry(sub_mid, ev_rec)
 
     is_indeterminate = bool(indeterminate_findings) or cd_report["summary"]["chains_unknown"] > 0
     graph_feasible = (not is_indeterminate) and bool(cd_report["passed"]) and (not constraint_violations)

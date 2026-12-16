@@ -458,3 +458,297 @@ def test_federated_codesign_consumes_kerml_formulas_and_enforces_constraints(tmp
     assert res_err["status"] == "indeterminate"
     assert res_err["passed"] is False
     assert any(f["code"] == "FB-011" for f in res_err["indeterminate_findings"])
+
+
+# ---------------------------------------------------------------------------
+# 4. Mandatory Regression Tests from SEH-KerML-review-c022363
+# ---------------------------------------------------------------------------
+
+
+def test_review_p1_inherited_assertions_per_usage_transitive_and_default_override(tmp_path: Path) -> None:
+    """P1.1: Inherited assertions evaluate per usage (opposite outcomes, transitive :>, failing default overridden)."""
+    # 4a. Two usages with opposite outcomes + transitive specialization (`SubStage :> Stage`)
+    src = """
+    package UsageAssertions {
+        part def Stage {
+            attribute t = 1 [ms];
+            assert constraint lim { t <= 2 [ms] }
+        }
+        part def SubStage :> Stage;
+
+        part p_pass : Stage {
+            attribute :>> t = 1.5 [ms];
+        }
+        part p_fail : Stage {
+            attribute :>> t = 8 [ms];
+        }
+        part p_trans_fail : SubStage {
+            attribute :>> t = 5 [ms];
+        }
+    }
+    """
+    resolved = resolve_files([("usage.sysml", src)])
+    assert not resolved.syntax_diagnostics
+    by_usage = {c["usage_id"]: c for c in resolved.constraint_results}
+    assert set(by_usage.keys()) == {
+        "UsageAssertions::p_pass",
+        "UsageAssertions::p_fail",
+        "UsageAssertions::p_trans_fail",
+    }
+    assert by_usage["UsageAssertions::p_pass"]["status"] == "passed"
+    assert by_usage["UsageAssertions::p_pass"]["declaration_id"] == "UsageAssertions::Stage::lim"
+    assert by_usage["UsageAssertions::p_fail"]["status"] == "failed"
+    assert by_usage["UsageAssertions::p_fail"]["declaration_id"] == "UsageAssertions::Stage::lim"
+    assert by_usage["UsageAssertions::p_trans_fail"]["status"] == "failed"
+    assert by_usage["UsageAssertions::p_trans_fail"]["declaration_id"] == "UsageAssertions::Stage::lim"
+    sys010 = [d for d in resolved.semantic_diagnostics if d.code == "SYS-010"]
+    assert len(sys010) == 2
+
+    # 4b. Reversed default (failing default t = 8 [ms] on Stage, but every concrete usage overrides to 1 [ms] -> PASS, 0 SYS-010!)
+    src_rev = """
+    package ReversedDefault {
+        part def Stage {
+            attribute t = 8 [ms];
+            assert constraint lim { t <= 2 [ms] }
+        }
+        part p_ok_1 : Stage {
+            attribute :>> t = 1 [ms];
+        }
+        part p_ok_2 : Stage {
+            attribute :>> t = 1.5 [ms];
+        }
+    }
+    """
+    res_rev = resolve_files([("rev.sysml", src_rev)])
+    assert not res_rev.syntax_diagnostics
+    assert not [d for d in res_rev.semantic_diagnostics if d.code == "SYS-010"]
+    assert len(res_rev.constraint_results) == 2
+    assert all(c["status"] == "passed" for c in res_rev.constraint_results)
+
+    # 4c. Federation surfaces inherited usage failure with both declaration_id and usage_id
+    cond = (
+        "true } part def Stage { attribute t = 1 [ms]; assert constraint lim { t <= 2 [ms] } } "
+        "part p : Stage { attribute :>> t = 8 [ms];"
+    )
+    proj, pa_node, pa_fn = _setup_federated_formula_project(tmp_path, constraint_expr=cond)
+    study, mapping = _build_study_and_mapping(pa_node, pa_fn)
+    fed = evaluate_federated_codesign(load_federated_bundle(proj), study, mapping)
+    assert fed["status"] == "failed"
+    assert fed["recommendation_eligible"] is False
+    viol = next(c for c in fed["constraint_violations"] if c["name"] == "lim")
+    assert viol["declaration_id"] == "FormulaDsp::Stage::lim"
+    assert viol["usage_id"] == "FormulaDsp::p"
+
+
+def test_review_p1_missing_unresolved_and_malformed_assertions_block_recommendation(tmp_path: Path) -> None:
+    """P1.2: Unresolved assertion type, empty body, and malformed expr become indeterminate + FB-011; advisory empty stays non-blocking."""
+    for label, extra in (
+        ("missing_type", "true } assert constraint missing : MissingType {"),
+        ("empty_body", "true } assert constraint empty_assert {"),
+        ("malformed_expr", "true } assert constraint bad_expr { 1 + * 2"),
+    ):
+        proj, pa_node, pa_fn = _setup_federated_formula_project(tmp_path / label, constraint_expr=extra)
+        study, mapping = _build_study_and_mapping(pa_node, pa_fn)
+        fed = evaluate_federated_codesign(load_federated_bundle(proj), study, mapping)
+        assert fed["status"] == "indeterminate", f"{label} expected indeterminate, got {fed['status']}"
+        assert fed["passed"] is False
+        assert fed["recommendation_eligible"] is False
+        assert any(f["code"] == "FB-011" for f in fed["indeterminate_findings"])
+
+    # Unasserted advisory constraint with empty body must NOT block recommendation
+    proj_adv, pa_node_a, pa_fn_a = _setup_federated_formula_project(
+        tmp_path / "advisory_empty",
+        constraint_expr="true } constraint advisory_empty {",
+    )
+    study_a, mapping_a = _build_study_and_mapping(pa_node_a, pa_fn_a)
+    fed_adv = evaluate_federated_codesign(load_federated_bundle(proj_adv), study_a, mapping_a)
+    assert fed_adv["status"] == "passed"
+    assert fed_adv["recommendation_eligible"] is True
+    adv_row = next(c for c in fed_adv["subsystem_constraints"] if c["name"] == "advisory_empty")
+    assert adv_row["asserted"] is False
+    assert adv_row["status"] == "unevaluated"
+
+
+def test_review_p1_full_numerical_precision_and_json_roundtrip(tmp_path: Path) -> None:
+    """P1.3: Tiny positive/negative quantities (1e-10 J, -1e-10 J) preserve full precision across IR, JSON, and budgets."""
+    src = """
+    package TinyEnergy {
+        part host {
+            attribute E_pos = 1 [mW] * 100 [ns];
+            attribute E_neg = -1 [mW] * 100 [ns];
+            attribute E_pj = (1 [mW] * 100 [ns]) [pJ];
+        }
+        assert constraint pos_ok { host.E_pos > 0 [J] }
+        assert constraint neg_ok { host.E_neg < 0 [J] }
+        assert constraint eq_ok { host.E_pos == 100 [pJ] }
+    }
+    """
+    resolved = resolve_files([("tiny.sysml", src)])
+    assert not resolved.syntax_diagnostics
+    assert not resolved.semantic_diagnostics
+    assert all(c["status"] == "passed" for c in resolved.constraint_results)
+
+    graph = project_to_ir(resolved, model_digest="tiny-digest")
+    raw_json = json.dumps(graph.elements["TinyEnergy::host"]["attributes"])
+    attrs = json.loads(raw_json)
+    assert attrs["E_pos"] > 0.0
+    assert attrs["E_pos"] == pytest.approx(1e-10)
+    assert attrs["E_neg"] < 0.0
+    assert attrs["E_neg"] == pytest.approx(-1e-10)
+    assert attrs["E_pj"] == pytest.approx(100.0)
+    assert attrs["_units"]["E_pos"] == "J"
+
+    # Also verify downstream federation budget consumer preserves tiny nonzero values
+    proj, pa_node, pa_fn = _setup_federated_formula_project(tmp_path / "tiny_fed", load_ma=10.0)
+    dsp_file = proj / "subsystems/formula_dsp/dsp.sysml"
+    dsp_file.write_text(
+        dsp_file.read_text(encoding="utf-8").replace(
+            "attribute load_i = 10.0 [mA];",
+            "attribute load_i = 10.0 [mA];\n                attribute pulse_energy = 1 [mW] * 100 [ns];",
+        ),
+        encoding="utf-8",
+    )
+    study, mapping = _build_study_and_mapping(pa_node, pa_fn)
+    study["resources"]["energy_j"] = {"label": "Pulse Energy", "unit": "J"}  # type: ignore[index]
+    study["node_capacities"][pa_node]["capacity"]["energy_j"] = 1.0  # type: ignore[index]
+    study["function_demands"][pa_fn]["demand"]["energy_j"] = 0.0  # type: ignore[index]
+    mapping["mappings"].append(  # type: ignore[attr-defined]
+        {
+            "id": "map-tiny-energy",
+            "system_element_id": pa_fn,
+            "metric": "energy_j",
+            "target_unit": "J",
+            "mode": "Everyday",
+            "scope": "active",
+            "aggregation": "replace_sum",
+            "contributions": [
+                {"model_id": "subsys:formula_dsp", "element_id": "FormulaDsp::host", "field": "pulse_energy"}
+            ],
+        }
+    )
+    fed = evaluate_federated_codesign(load_federated_bundle(proj), study, mapping)
+    assert fed["status"] == "passed"
+    e_row = next(m for m in fed["contributions"] if m["id"] == "map-tiny-energy")
+    assert e_row["canonical_value"] > 0.0
+    assert e_row["canonical_value"] == pytest.approx(1e-10)
+
+
+def test_review_p2_expression_ref_indexing_and_cross_file_rename(tmp_path: Path) -> None:
+    """P2.1: Expression refs & calc calls are indexed; cross-file rename preserves values, IDs, shadowing, and comments."""
+    from seh import evidence as ev_mod
+    from seh.backends.sysmlv2 import apply_sysmlv2_proposal, resolve_path
+    from seh.inspection import hashes as dir_hashes
+
+    ws = tmp_path / "rename_ws"
+    (ws / "model").mkdir(parents=True)
+    (ws / "config").mkdir(parents=True)
+
+    (ws / "model" / "defs.sysml").write_text(
+        """package Defs {
+    calc def ScalePower {
+        @seh::id { value = "id-scale-power"; }
+        in x : Real;
+        return x * 2;
+    }
+    part host {
+        @seh::id { value = "id-host"; }
+        attribute E = 1 [mW] * 100 [ns];
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    (ws / "model" / "checks.sysml").write_text(
+        """package Checks {
+    private import Defs::*;
+    // Comment mentioning host and ScalePower must remain untouched.
+    calc def ShadowTest {
+        in host : Real;
+        return host + 1;
+    }
+    part checker {
+        attribute doubled = ScalePower(x = host.E);
+    }
+    assert constraint energy_positive {
+        host.E > 0 [J]
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    h = dir_hashes(ws / "model")
+    (ws / "config" / "manifest.json").write_text(
+        json.dumps({"files": [{"path": f"model/{k}", "sha256": v} for k, v in sorted(h.items())]}, indent=2),
+        encoding="utf-8",
+    )
+    (ws / "config" / "model.toml").write_text(
+        '[reference_model]\nname = "RenameExpr"\nbackend = "sysmlv2"\n'
+        'entrypoint = "model/defs.sysml"\nmanifest = "config/manifest.json"\n\n'
+        '[workspace]\nwork_directory = "work"\nreports_directory = "reports"\n',
+        encoding="utf-8",
+    )
+
+    before = resolve_path(ws / "model")
+    assert any(r.target_id == "id-host" and r.file == "checks.sysml" and r.ref_kind == "expr" for r in before.references)
+    assert any(
+        r.target_id == "id-scale-power" and r.file == "checks.sysml" and r.ref_kind == "expr_calc"
+        for r in before.references
+    )
+
+    base_digest = ev_mod.digest(h)
+    proposal = {
+        "schema_version": 1,
+        "id": "PROP-RENAME-EXPR-1",
+        "status": "draft",
+        "base_digest": base_digest,
+        "operations": [
+            {"id": "OP-1", "action": "rename_element", "target_id": "id-host", "name": "pulseHost"},
+            {"id": "OP-2", "action": "rename_element", "target_id": "id-scale-power", "name": "DoubleEnergy"},
+        ],
+    }
+    receipt = apply_sysmlv2_proposal(ws, None, proposal, "renamed-expr", allow_draft=True, standalone=True)
+    assert len(receipt["outcomes"]) == 2
+    assert receipt["after_digest"] != base_digest
+
+    edited_checks = (ws / "work" / "renamed-expr" / "project" / "checks.sysml").read_text(encoding="utf-8")
+    assert "// Comment mentioning host and ScalePower must remain untouched." in edited_checks
+    assert "in host : Real;" in edited_checks
+    assert "return host + 1;" in edited_checks
+    assert "DoubleEnergy(x = pulseHost.E)" in edited_checks
+    assert "pulseHost.E > 0 [J]" in edited_checks
+
+    after = resolve_path(ws / "work" / "renamed-expr" / "project")
+    assert not after.syntax_diagnostics
+    assert not after.semantic_diagnostics
+    assert "id-host" in after.symbols and after.symbols["id-host"].name == "pulseHost"
+    assert "id-scale-power" in after.symbols and after.symbols["id-scale-power"].name == "DoubleEnergy"
+    assert after.symbols["Checks::checker"].attributes["doubled"] == pytest.approx(2e-10)
+    assert after.constraint_results[0]["status"] == "passed"
+
+
+def test_review_p2_non_real_power_emits_sys011_and_indeterminate_federation(tmp_path: Path) -> None:
+    """P2.2: Non-real powers (dimensionless and dimensioned) emit SYS-011 instead of TypeError and block federation."""
+    src = """
+    package NonReal {
+        part host {
+            attribute c_dimless = (-1) ** 0.5;
+            attribute c_dim = (-4.0 [m^2]) ** 0.5;
+        }
+    }
+    """
+    resolved = resolve_files([("nonreal.sysml", src)])
+    assert not resolved.syntax_diagnostics
+    sys011 = [d for d in resolved.semantic_diagnostics if d.code == "SYS-011"]
+    assert len(sys011) == 2
+    assert all("Non-real power" in d.message for d in sys011)
+
+    proj, pa_node, pa_fn = _setup_federated_formula_project(
+        tmp_path / "nonreal_fed",
+        constraint_expr="((-1) ** 0.5) > 0",
+    )
+    study, mapping = _build_study_and_mapping(pa_node, pa_fn)
+    fed = evaluate_federated_codesign(load_federated_bundle(proj), study, mapping)
+    assert fed["status"] == "indeterminate"
+    assert fed["passed"] is False
+    assert fed["recommendation_eligible"] is False
+    assert any(f["code"] == "FB-011" for f in fed["indeterminate_findings"])

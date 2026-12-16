@@ -479,8 +479,8 @@ class _Parser:
             raw_expr = " ".join(parts).strip()
         return raw_expr, first_tok, last_tok
 
-    def parse_value_and_unit(self) -> tuple[Any, str | None, bool]:
-        """Parse literal or KerML expression after ``=``; returns ``(value, unit, is_expression)``."""
+    def parse_value_and_unit(self) -> tuple[Any, str | None, bool, Span | None]:
+        """Parse literal or KerML expression after ``=``; returns ``(value, unit, is_expression, expr_span)``."""
         tok = self.peek()
         nxt = self.peek(1)
         is_end = lambda t: t.kind == "EOF" or (t.kind == "OP" and t.value in (";", "{", "}"))
@@ -490,27 +490,27 @@ class _Parser:
             if is_end(nxt):
                 raw = self.next().value
                 val: Any = float(raw) if ("." in raw or "e" in raw or "E" in raw) else int(raw)
-                return val, None, False
+                return val, None, False, None
             if nxt.kind == "OP" and nxt.value == "[":
                 saved_pos = self.pos
                 raw = self.next().value
                 unit = self.parse_multiplicity()
                 if is_end(self.peek()):
                     val = float(raw) if ("." in raw or "e" in raw or "E" in raw) else int(raw)
-                    return val, unit, False
+                    return val, unit, False, None
                 self.pos = saved_pos
 
         # Simple string literal immediately followed by terminator
         if tok.kind == "STRING" and is_end(nxt):
-            return self.next().value, None, False
+            return self.next().value, None, False, None
 
         # Simple boolean literal immediately followed by terminator
         if tok.kind == "IDENT" and tok.value in ("true", "false") and is_end(nxt):
-            return self.next().value == "true", None, False
+            return self.next().value == "true", None, False, None
 
         # Compound expression (e.g. `1.2 [ms] + 500 [us]`, `v * i`, `CalcPower(v = 1.8, i = 5)`)
-        raw_expr, _, _ = self._consume_expr_tokens()
-        return raw_expr, None, True
+        raw_expr, first_t, last_t = self._consume_expr_tokens()
+        return raw_expr, None, True, self._make_span(first_t, last_t)
 
     def parse_block_or_semi(
         self,
@@ -638,6 +638,7 @@ class _Parser:
                 return self._parse_element(start_tok, "constraint", modifiers, tags, direction)
             # `assert not? <expr>;` inside a requirement/block
             expr_str, first_t, last_t = self._consume_expr_tokens()
+            expr_span = self._make_span(first_t, last_t)
             end_tok = self.next() if (self.peek().kind == "OP" and self.peek().value == ";") else last_t
             return SysMLNode(
                 kind="constraint",
@@ -646,14 +647,14 @@ class _Parser:
                 tags=tags,
                 span=self._make_span(start_tok, end_tok),
                 value=expr_str,
-                props={"is_expression": True},
+                props={"is_expression": True, "expr_span": expr_span},
                 children=[
                     SysMLNode(
                         kind="result_expr",
                         name="",
-                        span=self._make_span(first_t, last_t),
+                        span=expr_span,
                         value=expr_str,
-                        props={"is_expression": True},
+                        props={"is_expression": True, "expr_span": expr_span},
                     )
                 ],
             )
@@ -700,8 +701,13 @@ class _Parser:
         if self.peek(1).kind == "OP" and self.peek(1).value == "=":
             attr_tok = self.next()
             self.next()  # '='
-            val, unit, is_expr = self.parse_value_and_unit()
+            val, unit, is_expr, assign_expr_span = self.parse_value_and_unit()
             end_tok = self.next() if (self.peek().kind == "OP" and self.peek().value == ";") else self.peek()
+            aprops: dict[str, Any] = {}
+            if is_expr:
+                aprops["is_expression"] = True
+                if assign_expr_span is not None:
+                    aprops["expr_span"] = assign_expr_span
             return SysMLNode(
                 kind="assignment",
                 name=attr_tok.value,
@@ -709,7 +715,7 @@ class _Parser:
                 span=self._make_span(start_tok, end_tok),
                 value=val,
                 unit=unit,
-                props={"is_expression": is_expr} if is_expr else {},
+                props=aprops,
             )
 
         # Result expression inside a `calc` or `constraint` block (e.g. `total_ms <= limit_ms`)
@@ -723,13 +729,14 @@ class _Parser:
 
     def _parse_result_expr(self) -> SysMLNode:
         expr_str, first_t, last_t = self._consume_expr_tokens()
+        expr_span = self._make_span(first_t, last_t)
         end_tok = self.next() if (self.peek().kind == "OP" and self.peek().value == ";") else last_t
         return SysMLNode(
             kind="result_expr",
             name="",
             span=self._make_span(first_t, end_tok),
             value=expr_str,
-            props={"is_expression": True},
+            props={"is_expression": True, "expr_span": expr_span},
         )
 
     def _parse_param(
@@ -746,9 +753,15 @@ class _Parser:
         val: Any = None
         unit: str | None = None
         is_expr = False
+        expr_span: Span | None = None
         if self.match_op("="):
-            val, unit, is_expr = self.parse_value_and_unit()
+            val, unit, is_expr, expr_span = self.parse_value_and_unit()
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
+        pprops: dict[str, Any] = {}
+        if is_expr:
+            pprops["is_expression"] = True
+            if expr_span is not None:
+                pprops["expr_span"] = expr_span
         return SysMLNode(
             kind="param",
             name=name,
@@ -764,7 +777,7 @@ class _Parser:
             unit=unit,
             span=self._make_span(start_tok, end_tok, bstart, bend),
             doc=doc,
-            props={"is_expression": is_expr} if is_expr else {},
+            props=pprops,
             ref_spans=ref_spans,
             children=children,
         )
@@ -784,13 +797,14 @@ class _Parser:
         val: Any = None
         unit: str | None = None
         is_expr = False
+        expr_span: Span | None = None
 
         t0 = self.peek()
         t1 = self.peek(1)
         if t0.kind == "OP" and t0.value == ":":
             typed_by, specializes, redefines, conjugated, ref_spans = self._parse_type_clauses()
             if self.match_op("="):
-                val, unit, is_expr = self.parse_value_and_unit()
+                val, unit, is_expr, expr_span = self.parse_value_and_unit()
         elif t0.kind in ("IDENT", "QUOTED_IDENT") and (
             (t1.kind == "OP" and t1.value in (":", ":>", ":>>", "=", ";"))
             or (t1.kind == "IDENT" and t1.value in ("typed", "specializes", "redefines"))
@@ -800,11 +814,16 @@ class _Parser:
             name_span = self._tok_span(ntok)
             typed_by, specializes, redefines, conjugated, ref_spans = self._parse_type_clauses()
             if self.match_op("="):
-                val, unit, is_expr = self.parse_value_and_unit()
+                val, unit, is_expr, expr_span = self.parse_value_and_unit()
         else:
-            val, unit, is_expr = self.parse_value_and_unit()
+            val, unit, is_expr, expr_span = self.parse_value_and_unit()
 
         end_tok = self.next() if (self.peek().kind == "OP" and self.peek().value == ";") else self.peek()
+        rprops: dict[str, Any] = {}
+        if is_expr:
+            rprops["is_expression"] = True
+            if expr_span is not None:
+                rprops["expr_span"] = expr_span
         return SysMLNode(
             kind="return_expr",
             name=name,
@@ -818,7 +837,7 @@ class _Parser:
             value=val,
             unit=unit,
             span=self._make_span(start_tok, end_tok),
-            props={"is_expression": is_expr} if is_expr else {},
+            props=rprops,
             ref_spans=ref_spans,
         )
 
@@ -1239,10 +1258,13 @@ class _Parser:
         val: Any = None
         unit: str | None = None
         is_expr = False
+        expr_span: Span | None = None
         if self.match_op("="):
-            val, unit, is_expr = self.parse_value_and_unit()
+            val, unit, is_expr, expr_span = self.parse_value_and_unit()
             if is_expr:
                 props["is_expression"] = True
+                if expr_span is not None:
+                    props["expr_span"] = expr_span
 
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi(
             allow_result_expr=kind in ("calc", "constraint", "expr", "function")

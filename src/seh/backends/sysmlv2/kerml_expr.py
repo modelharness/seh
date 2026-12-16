@@ -214,23 +214,41 @@ def _pow_qty(base: Quantity, exp: Quantity) -> Quantity:
     if exp.is_dimensional:
         raise ExprEvalError(f"Exponent must be dimensionless, got unit '{exp.unit}'")
     exp_val = exp.to_si()[0]
+    is_int_exp = abs(exp_val - round(exp_val)) <= 1e-12
+    if base.value < 0.0 and not is_int_exp:
+        raise ExprEvalError(
+            f"Non-real power result: negative base ({base.value}) raised to non-integer exponent ({exp_val})"
+        )
+    if base.value == 0.0 and exp_val < 0.0:
+        raise ExprEvalError("Division by zero in negative power")
     if base.unit_val is None:
         try:
-            res = float(base.value**exp_val)
-        except (ValueError, OverflowError, ZeroDivisionError) as exc:
+            raw_res: Any = base.value**exp_val
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError) as exc:
             raise ExprEvalError(f"Invalid power operation: {exc}") from exc
-        if isinstance(res, complex) or not math.isfinite(res):
-            raise ExprEvalError("Power operation produced non-finite or complex result")
+        if isinstance(raw_res, complex):
+            raise ExprEvalError("Power operation produced non-real complex result")
+        try:
+            res = float(raw_res)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ExprEvalError(f"Invalid power operation result: {exc}") from exc
+        if not math.isfinite(res):
+            raise ExprEvalError("Power operation produced non-finite result")
         return Quantity(res)
     if base.unit_val.scale != "linear":
         raise ExprEvalError(f"Logarithmic unit '{base.unit}' cannot be raised to a power")
-    if abs(exp_val - round(exp_val)) > 1e-12:
+    if not is_int_exp:
         raise ExprEvalError(f"Dimensional quantity exponent must be an integer, got {exp_val}")
     ipow = int(round(exp_val))
     b_si, b_dim, _ = base.to_si()
     if ipow < 0 and b_si == 0.0:
         raise ExprEvalError("Division by zero in negative power")
-    out_si = b_si**ipow
+    try:
+        out_si = float(b_si**ipow)
+    except (TypeError, ValueError, OverflowError, ZeroDivisionError) as exc:
+        raise ExprEvalError(f"Invalid dimensional power operation: {exc}") from exc
+    if not math.isfinite(out_si):
+        raise ExprEvalError("Dimensional power operation produced non-finite result")
     out_dim = _dim_scale(b_dim, ipow)
     out_unit = _canonical_unit_for_dim(out_dim)
     if out_unit is None:
@@ -249,6 +267,7 @@ class _Tok:
     kind: str  # NUM, STR, IDENT, UNIT, OP, EOF
     value: str
     pos: int
+    end: int = 0
 
 
 _TWO_OPS = frozenset({"==", "!=", "<=", ">=", "**", "&&", "||", "::"})
@@ -284,7 +303,7 @@ def _lex(expr: str) -> list[_Tok]:
                 i += 1
             if depth != 0:
                 raise ExprEvalError(f"Unclosed '[' unit bracket at position {start}")
-            tokens.append(_Tok("UNIT", "".join(buf).strip(), start))
+            tokens.append(_Tok("UNIT", "".join(buf).strip(), start, i))
             continue
         if ch == '"':
             start = i
@@ -304,7 +323,7 @@ def _lex(expr: str) -> list[_Tok]:
                 i += 1
             if not closed:
                 raise ExprEvalError(f"Unterminated string literal at position {start}")
-            tokens.append(_Tok("STR", "".join(sbuf), start))
+            tokens.append(_Tok("STR", "".join(sbuf), start, i))
             continue
         if ch == "'":
             start = i
@@ -324,7 +343,7 @@ def _lex(expr: str) -> list[_Tok]:
                 i += 1
             if not closed:
                 raise ExprEvalError(f"Unterminated quoted identifier at position {start}")
-            tokens.append(_Tok("IDENT", "".join(qbuf), start))
+            tokens.append(_Tok("IDENT", "".join(qbuf), start, i))
             continue
         if ch.isdigit():
             start = i
@@ -342,24 +361,24 @@ def _lex(expr: str) -> list[_Tok]:
                     raise ExprEvalError(f"Invalid scientific notation near position {start}")
                 while i < n and expr[i].isdigit():
                     i += 1
-            tokens.append(_Tok("NUM", expr[start:i], start))
+            tokens.append(_Tok("NUM", expr[start:i], start, i))
             continue
         if ch.isalpha() or ch == "_":
             start = i
             while i < n and (expr[i].isalnum() or expr[i] == "_"):
                 i += 1
-            tokens.append(_Tok("IDENT", expr[start:i], start))
+            tokens.append(_Tok("IDENT", expr[start:i], start, i))
             continue
         if expr[i : i + 2] in _TWO_OPS:
-            tokens.append(_Tok("OP", expr[i : i + 2], i))
+            tokens.append(_Tok("OP", expr[i : i + 2], i, i + 2))
             i += 2
             continue
         if ch in _ONE_OPS:
-            tokens.append(_Tok("OP", ch, i))
+            tokens.append(_Tok("OP", ch, i, i + 1))
             i += 1
             continue
         raise ExprEvalError(f"Unexpected character '{ch}' at position {i} in expression '{expr}'")
-    tokens.append(_Tok("EOF", "", n))
+    tokens.append(_Tok("EOF", "", n, n))
     return tokens
 
 
@@ -753,12 +772,75 @@ def evaluate_expression(
     return result
 
 
+_EXPR_KEYWORDS: frozenset[str] = frozenset({"true", "false", "if", "else", "and", "or", "xor", "not"})
+_BUILTIN_FUNCS: frozenset[str] = frozenset({"min", "max", "sum", "abs", "ceil", "floor", "round", "sqrt", "log10"})
+
+
+def extract_expression_refs(expr: str) -> list[tuple[str, int, int, str]]:
+    """Extract ``(ref_name, rel_start, rel_end, ref_kind)`` spans from a KerML expression.
+
+    ``ref_kind`` is ``"expr_calc"`` for user-defined ``calc def`` calls and
+    ``"expr"`` for variable/feature-chain references. Keywords, built-in pure
+    math functions, string literals, unit brackets, and named-call parameter
+    labels (``k = ...``) are skipped so refactoring rewrites only real symbol
+    references.
+    """
+    try:
+        tokens = _lex(expr)
+    except ExprEvalError:
+        return []
+    refs: list[tuple[str, int, int, str]] = []
+    paren_depth = 0
+    i = 0
+    n = len(tokens) - 1  # exclude EOF
+    while i < n:
+        tok = tokens[i]
+        if tok.kind == "OP":
+            if tok.value == "(":
+                paren_depth += 1
+            elif tok.value == ")" and paren_depth > 0:
+                paren_depth -= 1
+            i += 1
+            continue
+        if tok.kind != "IDENT":
+            i += 1
+            continue
+        if tok.value in _EXPR_KEYWORDS:
+            i += 1
+            continue
+        # Skip named call argument parameter key: `CalcName(param = expr)`
+        if paren_depth > 0 and i + 1 < n and tokens[i + 1].kind == "OP" and tokens[i + 1].value == "=":
+            i += 2
+            continue
+
+        start_pos = tok.pos
+        end_pos = tok.end
+        parts: list[str] = [tok.value]
+        j = i + 1
+        while j + 1 < n and tokens[j].kind == "OP" and tokens[j].value in ("::", ".") and tokens[j + 1].kind == "IDENT":
+            parts.append(tokens[j].value + tokens[j + 1].value)
+            end_pos = tokens[j + 1].end
+            j += 2
+        full_name = "".join(parts)
+        is_call = j < n and tokens[j].kind == "OP" and tokens[j].value == "("
+        if is_call:
+            if full_name.rsplit("::", 1)[-1] not in _BUILTIN_FUNCS:
+                refs.append((full_name, start_pos, end_pos, "expr_calc"))
+        else:
+            refs.append((full_name, start_pos, end_pos, "expr"))
+        i = j
+    return refs
+
+
 def quantity_to_python(val: EvalValue) -> tuple[Any, str | None]:
-    """Convert an ``EvalValue`` into ``(python_scalar, optional_unit)`` for IR / JSON storage."""
+    """Convert an ``EvalValue`` into full-precision ``(python_scalar, optional_unit)`` for IR / JSON storage.
+
+    Preserves exact IEEE-754 floating-point values (including tiny positive/negative
+    quantities such as ``1e-10 [J]``) without premature rounding.
+    """
     if isinstance(val, Quantity):
-        rounded = round(val.value, 9)
-        if abs(rounded - round(rounded)) < 1e-12 and abs(rounded) < 1e15:
-            # Keep clean floats as floats when unit-bearing or fractional
-            return (float(rounded) if val.unit else (int(round(rounded)) if rounded.is_integer() else float(rounded))), val.unit
-        return float(rounded), val.unit
+        fval = float(val.value)
+        if val.unit is None and fval.is_integer() and abs(fval) < 1e15:
+            return int(fval), None
+        return fval, val.unit
     return val, None
