@@ -12,17 +12,19 @@ Key guarantees:
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ...ir import ArchitectureGraph, DEFAULT_MODEL_ID
+from .kerml_units import is_standard_library_type
 from .parser import ParseResult, Span, SyntaxDiagnostic, SysMLNode, parse_text
 
 
 @dataclass
 class SymbolEntry:
-    """A resolved named declaration inside a SysML v2 model."""
+    """A resolved named declaration inside a SysML v2 / KerML model."""
 
     id: str
     qualified_name: str
@@ -37,6 +39,11 @@ class SymbolEntry:
     units: dict[str, str] = field(default_factory=dict)
     resolved_types: list[str] = field(default_factory=list)
     resolved_specializes: list[str] = field(default_factory=list)
+    resolved_redefines: list[str] = field(default_factory=list)
+    effective_supertypes: list[str] = field(default_factory=list)
+    inherited_attributes: list[str] = field(default_factory=list)
+    redefined_attributes: set[str] = field(default_factory=set)
+    inherited_ports: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -120,23 +127,17 @@ _NAMED_KINDS = frozenset(
         "viewpoint",
         "occurrence",
         "enumeration",
+        # KerML named declarations
+        "classifier",
+        "struct",
+        "datatype",
+        "class",
+        "behavior",
+        "function",
+        "step",
     }
 )
 _LINK_KINDS = frozenset({"allocate", "flow", "perform", "satisfy", "verify", "transition", "include_use_case"})
-_BUILTIN_TYPES = frozenset(
-    {
-        "Real",
-        "Integer",
-        "Boolean",
-        "String",
-        "ScalarValues::Real",
-        "ScalarValues::Integer",
-        "ScalarValues::Boolean",
-        "ScalarValues::String",
-        "ISQ",
-        "SI",
-    }
-)
 
 
 def _explicit_seh_id(node: SysMLNode) -> str | None:
@@ -154,12 +155,31 @@ def _explicit_seh_id(node: SysMLNode) -> str | None:
     return None
 
 
-def _is_hardware_node(entry: SymbolEntry) -> bool:
+def _is_hardware_node(entry: SymbolEntry, symbols: dict[str, SymbolEntry] | None = None) -> bool:
     tags = {t.lower().rsplit("::", 1)[-1] for t in entry.node.tags}
     if tags & {"hardware", "hardwarenode", "node", "hw"}:
         return True
     specs = {s.lower().rsplit("::", 1)[-1] for s in (*entry.node.specializes, *entry.node.typed_by)}
-    return bool(specs & {"hardwarenode", "processingnode", "computingnode"})
+    if specs & {"hardwarenode", "processingnode", "computingnode"}:
+        return True
+    if symbols:
+        for sup_id in entry.effective_supertypes:
+            sup = symbols.get(sup_id)
+            if sup is not None:
+                sup_tags = {t.lower().rsplit("::", 1)[-1] for t in sup.node.tags}
+                if sup_tags & {"hardware", "hardwarenode", "node", "hw"}:
+                    return True
+    return False
+
+
+def _active_imports(scope: str, imports_by_scope: dict[str, list[str]]) -> list[str]:
+    """Collect all imports visible from lexical ``scope`` (innermost to root)."""
+    result: list[str] = []
+    parts = scope.split("::") if scope else []
+    for depth in range(len(parts), -1, -1):
+        prefix = "::".join(parts[:depth])
+        result.extend(imports_by_scope.get(prefix, ()))
+    return result
 
 
 def _is_actor(entry: SymbolEntry) -> bool:
@@ -265,16 +285,22 @@ def resolve_ref_in_scope(
                 chain_segs.append((seg, cur_id))
                 continue
             found: str | None = None
-            for type_ref in (*cur_sym.node.typed_by, *cur_sym.node.specializes):
-                type_id, _ = resolve_ref_in_scope(
-                    symbols, by_qname, by_short, imports_by_scope, type_ref, cur_sym.scope
-                )
-                if type_id is not None:
-                    t_sym = symbols[type_id]
-                    t_cand = f"{t_sym.qualified_name}::{seg}"
-                    if t_cand in by_qname:
-                        found = by_qname[t_cand]
-                        break
+            queue: deque[SymbolEntry] = deque([cur_sym])
+            seen_types: set[str] = {cur_sym.id}
+            while queue and found is None:
+                base_sym = queue.popleft()
+                for type_ref in (*base_sym.node.typed_by, *base_sym.node.specializes):
+                    type_id, _ = resolve_ref_in_scope(
+                        symbols, by_qname, by_short, imports_by_scope, type_ref, base_sym.scope
+                    )
+                    if type_id is not None and type_id not in seen_types:
+                        seen_types.add(type_id)
+                        t_sym = symbols[type_id]
+                        t_cand = f"{t_sym.qualified_name}::{seg}"
+                        if t_cand in by_qname:
+                            found = by_qname[t_cand]
+                            break
+                        queue.append(t_sym)
             if found is None:
                 return None, []
             cur_id = found
@@ -418,12 +444,15 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             imports_by_scope.setdefault(scope, []).append(node.name)
             return
 
-        if node.kind == "attribute" and not node.is_definition and parent_id and parent_id in symbols:
+        if node.kind in ("attribute", "feature") and not node.is_definition and parent_id and parent_id in symbols:
             parent_sym = symbols[parent_id]
-            if node.name:
-                parent_sym.attributes[node.name] = node.value
+            attr_name = node.name or (node.redefines[0].rsplit("::", 1)[-1] if node.redefines else "")
+            if attr_name:
+                parent_sym.attributes[attr_name] = node.value
                 if node.unit:
-                    parent_sym.units[node.name] = node.unit
+                    parent_sym.units[attr_name] = node.unit
+                if node.redefines:
+                    parent_sym.redefined_attributes.add(attr_name)
             return
 
         if node.kind in _LINK_KINDS:
@@ -513,11 +542,12 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             _record_ref_spans(span, seg_targets, ref_kind)
         return uid
 
-    # Pass 2: Resolve typing (:), specialization (:>), redefinition (:>>), and port item_types.
+    # Pass 2: Resolve typing (:), specialization (:>), redefinition (:>>), cycles, and inheritance.
     for sym in symbols.values():
+        scope_imports = _active_imports(sym.scope, imports_by_scope)
         type_spans = sym.node.ref_spans.get("typed_by", [])
         for idx_t, tref in enumerate(sym.node.typed_by):
-            if tref in _BUILTIN_TYPES:
+            if is_standard_library_type(tref, scope_imports):
                 continue
             sp = type_spans[idx_t] if idx_t < len(type_spans) else None
             tid = resolve_and_track(tref, sym.scope, sp, "typed_by")
@@ -538,6 +568,8 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
 
         spec_spans = sym.node.ref_spans.get("specializes", [])
         for idx_s, sref in enumerate(sym.node.specializes):
+            if is_standard_library_type(sref, scope_imports):
+                continue
             sp = spec_spans[idx_s] if idx_s < len(spec_spans) else None
             sid = resolve_and_track(sref, sym.scope, sp, "specializes")
             if sid is None:
@@ -555,32 +587,178 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             else:
                 sym.resolved_specializes.append(sid)
 
-    # Infer port item_type from its PortDefinition's `item` child (or direct ItemDefinition typing).
+        redef_spans = sym.node.ref_spans.get("redefines", [])
+        for idx_r, rref in enumerate(sym.node.redefines):
+            sp = redef_spans[idx_r] if idx_r < len(redef_spans) else None
+            rid = resolve_and_track(rref, sym.scope, sp, "redefines")
+            if rid is not None:
+                sym.resolved_redefines.append(rid)
+
+    # Pass 2b: Detect KerML/SysML specialization & definition typing cycles (SYS-009).
+    color: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+    reported_cycles: set[tuple[str, ...]] = set()
+
+    def _direct_parents(s: SymbolEntry) -> list[str]:
+        parents = list(s.resolved_specializes)
+        if s.is_definition:
+            for tid in s.resolved_types:
+                if tid not in parents:
+                    parents.append(tid)
+        return parents
+
+    def _dfs_cycle(uid: str, stack: list[str]) -> None:
+        color[uid] = 1
+        stack.append(uid)
+        sym_cur = symbols[uid]
+        for pid in _direct_parents(sym_cur):
+            if pid not in symbols:
+                continue
+            st = color.get(pid, 0)
+            if st == 1:
+                cycle_start = stack.index(pid)
+                cycle_ids = stack[cycle_start:]
+                canon = tuple(sorted(cycle_ids))
+                if canon not in reported_cycles:
+                    reported_cycles.add(canon)
+                    chain = " -> ".join([*(symbols[c].qualified_name for c in cycle_ids), symbols[pid].qualified_name])
+                    first_sym = symbols[cycle_ids[0]]
+                    semantic_diags.append(
+                        SemanticDiagnostic(
+                            code="SYS-009",
+                            severity="error",
+                            file=first_sym.node.span.file,
+                            line=first_sym.node.span.line,
+                            col=first_sym.node.span.col,
+                            element_id=first_sym.id,
+                            message=f"Specialization cycle detected: {chain}",
+                        )
+                    )
+            elif st == 0:
+                _dfs_cycle(pid, stack)
+        stack.pop()
+        color[uid] = 2
+
+    for uid in sorted(symbols):
+        if color.get(uid, 0) == 0:
+            _dfs_cycle(uid, [])
+
+    # Pass 2c: Compute transitive effective supertypes (cycle-safe BFS) and inherit attributes/units.
+    local_attrs_by_id: dict[str, dict[str, Any]] = {uid: dict(s.attributes) for uid, s in symbols.items()}
+    local_units_by_id: dict[str, dict[str, str]] = {uid: dict(s.units) for uid, s in symbols.items()}
+
+    for sym in symbols.values():
+        ancestors: list[str] = []
+        seen_anc: set[str] = {sym.id}
+        q_anc: deque[str] = deque([*sym.resolved_specializes, *sym.resolved_types])
+        while q_anc:
+            aid = q_anc.popleft()
+            if aid in seen_anc or aid not in symbols:
+                continue
+            seen_anc.add(aid)
+            ancestors.append(aid)
+            asym = symbols[aid]
+            for next_id in (*asym.resolved_specializes, *asym.resolved_types):
+                if next_id not in seen_anc:
+                    q_anc.append(next_id)
+        sym.effective_supertypes = ancestors
+
+    for sym in symbols.values():
+        if not sym.effective_supertypes:
+            continue
+        merged_attrs: dict[str, Any] = {}
+        merged_units: dict[str, str] = {}
+        # Farthest ancestor -> closest parent -> local overrides/redefinitions
+        for aid in reversed(sym.effective_supertypes):
+            merged_attrs.update(local_attrs_by_id.get(aid, {}))
+            merged_units.update(local_units_by_id.get(aid, {}))
+        own_attrs = local_attrs_by_id[sym.id]
+        own_units = local_units_by_id[sym.id]
+        merged_attrs.update(own_attrs)
+        merged_units.update(own_units)
+        sym.inherited_attributes = sorted(k for k in merged_attrs if k not in own_attrs)
+        sym.attributes = merged_attrs
+        sym.units = merged_units
+
+    # Pass 2d: Infer port item_type, item_supertypes, direction (including inherited PortDefinitions),
+    # and propagate inherited ports onto specializing/typed parts.
+    def _port_item_info(port_sym: SymbolEntry) -> tuple[str | None, str | None, str | None]:
+        """Return ``(item_type_name, item_type_id, child_direction)`` for a port usage."""
+        candidates = [*port_sym.resolved_types, *port_sym.effective_supertypes]
+        for tid in candidates:
+            tsym = symbols.get(tid)
+            if tsym is None:
+                continue
+            if tsym.kind in ("item", "datatype", "struct", "classifier"):
+                return tsym.name, tsym.id, None
+            if tsym.kind == "port":
+                # Check direct children of PortDefinition (and its supertypes via BFS order already in candidates)
+                for child in tsym.node.children:
+                    if child.kind == "item" and child.typed_by:
+                        child_qname = f"{tsym.qualified_name}::{child.name}"
+                        child_sym = symbols.get(by_qname.get(child_qname, ""))
+                        if child_sym and child_sym.resolved_types:
+                            resolved_item = symbols[child_sym.resolved_types[0]]
+                            return resolved_item.name, resolved_item.id, child.direction
+                        return child.typed_by[0].rsplit("::", 1)[-1], None, child.direction
+                if not tsym.is_definition and tsym.attributes.get("item_type"):
+                    return (
+                        str(tsym.attributes["item_type"]),
+                        tsym.attributes.get("item_type_id"),
+                        tsym.attributes.get("direction"),
+                    )
+        return None, None, None
+
     for sym in symbols.values():
         if sym.kind == "port" and not sym.is_definition:
             sym.attributes.setdefault("direction", sym.node.direction or "inout")
             sym.attributes.setdefault("conjugated", sym.node.conjugated)
-            for tid in sym.resolved_types:
-                tsym = symbols[tid]
-                if tsym.kind == "item":
-                    sym.attributes["item_type"] = tsym.name
-                    break
-                if tsym.kind == "port":
-                    for child in tsym.node.children:
-                        if child.kind == "item" and child.typed_by:
-                            # Prefer the resolved item symbol's current name when resolved
-                            child_qname = f"{tsym.qualified_name}::{child.name}"
-                            child_sym = symbols.get(by_qname.get(child_qname, ""))
-                            if child_sym and child_sym.resolved_types:
-                                sym.attributes["item_type"] = symbols[child_sym.resolved_types[0]].name
-                            else:
-                                sym.attributes["item_type"] = child.typed_by[0].rsplit("::", 1)[-1]
-                            if not sym.node.direction and child.direction:
-                                d = child.direction
-                                if sym.node.conjugated and d in ("in", "out"):
-                                    d = "out" if d == "in" else "in"
-                                sym.attributes["direction"] = d
-                            break
+            item_name, item_uid, child_dir = _port_item_info(sym)
+            if item_name is not None:
+                sym.attributes["item_type"] = item_name
+            if item_uid is not None and item_uid in symbols:
+                sym.attributes["item_type_id"] = item_uid
+                item_sym = symbols[item_uid]
+                sup_names: list[str] = []
+                for sid in item_sym.effective_supertypes:
+                    if sid in symbols:
+                        sup_names.append(symbols[sid].name)
+                        if symbols[sid].qualified_name not in sup_names:
+                            sup_names.append(symbols[sid].qualified_name)
+                if sup_names:
+                    sym.attributes["item_supertypes"] = sup_names
+            if not sym.node.direction and child_dir:
+                d = child_dir
+                if sym.node.conjugated and d in ("in", "out"):
+                    d = "out" if d == "in" else "in"
+                sym.attributes["direction"] = d
+
+    ports_by_owner: dict[str, list[SymbolEntry]] = {}
+    for sym in symbols.values():
+        if sym.kind == "port" and not sym.is_definition and sym.parent_id:
+            ports_by_owner.setdefault(sym.parent_id, []).append(sym)
+
+    for sym in symbols.values():
+        if sym.kind == "port" or not sym.effective_supertypes:
+            continue
+        local_port_names = {p.name for p in ports_by_owner.get(sym.id, ())}
+        inherited: list[dict[str, Any]] = []
+        seen_pnames = set(local_port_names)
+        for aid in sym.effective_supertypes:
+            for p_sym in ports_by_owner.get(aid, ()):
+                if p_sym.name in seen_pnames:
+                    continue
+                seen_pnames.add(p_sym.name)
+                inherited.append(
+                    {
+                        "name": p_sym.name,
+                        "source_port_id": p_sym.id,
+                        "source_owner_id": aid,
+                        "direction": p_sym.attributes.get("direction", "inout"),
+                        "item_type": p_sym.attributes.get("item_type"),
+                    }
+                )
+        if inherited:
+            sym.inherited_ports = inherited
 
     def _first_span(node: SysMLNode, key: str) -> Span | None:
         spans = node.ref_spans.get(key)
@@ -658,7 +836,7 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
                     )
                 )
                 continue
-            if item_ref and item_id is None and str(item_ref) not in _BUILTIN_TYPES:
+            if item_ref and item_id is None and not is_standard_library_type(str(item_ref), _active_imports(scope, imports_by_scope)):
                 semantic_diags.append(
                     SemanticDiagnostic(
                         code="SYS-002",
@@ -791,18 +969,29 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
 
 
 def collect_project_sysml_files(source_dir: Path) -> list[Path]:
-    """Canonical project source-set collector: all ``.sysml`` files under ``source_dir``, sorted."""
+    """Canonical project source-set collector: all ``.sysml`` and ``.kerml`` files under ``source_dir``, sorted."""
     base = source_dir.parent if source_dir.is_file() else source_dir
-    return sorted(p for p in base.rglob("*.sysml") if p.is_file())
+    files = [
+        p
+        for p in base.rglob("*")
+        if p.is_file() and p.suffix.lower() in (".sysml", ".kerml")
+    ]
+    return sorted(files, key=lambda p: p.relative_to(base).as_posix())
 
 
 def resolve_path(entry_or_dir: Path) -> ResolvedModel:
-    """Resolve the complete project ``.sysml`` file set under ``entry_or_dir``'s directory.
+    """Resolve the complete project ``.sysml``/``.kerml`` file set (or ``.kpar`` archive).
 
-    Always resolves all ``.sysml`` files in the verified project directory so
-    ``inspect``, ``model_context``, ``lint``, ``writer``, ``syson``, and ``lsp``
-    operate on the exact same multi-file source set.
+    Always resolves all ``.sysml`` and ``.kerml`` files in the verified project
+    directory (or inside a verified ``.kpar`` project archive) so ``inspect``,
+    ``model_context``, ``lint``, ``writer``, ``syson``, and ``lsp`` operate on
+    the exact same multi-file source set.
     """
+    if entry_or_dir.is_file() and entry_or_dir.suffix.lower() == ".kpar":
+        from .kpar import read_kpar
+
+        kpar = read_kpar(entry_or_dir)
+        return resolve_files(kpar.sources)
     base = entry_or_dir.parent if entry_or_dir.is_file() else entry_or_dir
     files = collect_project_sysml_files(base)
     sources = [(p.relative_to(base).as_posix(), p.read_bytes().decode("utf-8")) for p in files]
@@ -849,22 +1038,35 @@ def project_to_ir(
         if layer and layer not in layers_seen:
             layers_seen.append(layer)
 
-        if sym.kind in ("part", "actor", "port"):
+        if sym.kind in ("part", "actor", "port", "struct", "class", "classifier"):
             cat = "component"
-            nature = "NODE" if _is_hardware_node(sym) else ("BEHAVIOR" if sym.kind == "part" and not sym.is_definition else "UNSET")
-            sysml_type = f"SysML:{sym.kind.title()}{'Definition' if sym.is_definition else 'Usage'}"
-        elif sym.kind == "action":
+            nature = (
+                "NODE"
+                if _is_hardware_node(sym, resolved.symbols)
+                else ("BEHAVIOR" if sym.kind in ("part", "struct") and not sym.is_definition else "UNSET")
+            )
+            prefix = "KerML" if sym.kind in ("struct", "class", "classifier") else "SysML"
+            suffix = "" if prefix == "KerML" else ("Definition" if sym.is_definition else "Usage")
+            sysml_type = f"{prefix}:{sym.kind.title()}{suffix}"
+        elif sym.kind in ("action", "behavior", "function", "step"):
             cat = "function"
             nature = "UNSET"
-            sysml_type = f"SysML:Action{'Definition' if sym.is_definition else 'Usage'}"
+            if sym.kind == "action":
+                sysml_type = f"SysML:Action{'Definition' if sym.is_definition else 'Usage'}"
+            else:
+                sysml_type = f"KerML:{sym.kind.title()}"
         elif sym.kind == "requirement":
             cat = "requirement"
             nature = "UNSET"
             sysml_type = f"SysML:Requirement{'Definition' if sym.is_definition else 'Usage'}"
-        elif sym.kind == "item":
+        elif sym.kind in ("item", "datatype"):
             cat = "item"
             nature = "UNSET"
-            sysml_type = f"SysML:Item{'Definition' if sym.is_definition else 'Usage'}"
+            sysml_type = (
+                f"SysML:Item{'Definition' if sym.is_definition else 'Usage'}"
+                if sym.kind == "item"
+                else "KerML:DataType"
+            )
         else:
             continue
 
@@ -877,6 +1079,18 @@ def project_to_ir(
             attrs["doc"] = sym.node.doc
         if sym.resolved_types:
             attrs["typed_by"] = list(sym.resolved_types)
+        if sym.effective_supertypes:
+            attrs["supertypes"] = list(sym.effective_supertypes)
+            attrs["supertype_names"] = [
+                resolved.symbols[sid].name for sid in sym.effective_supertypes if sid in resolved.symbols
+            ]
+            attrs["supertype_qnames"] = [
+                resolved.symbols[sid].qualified_name for sid in sym.effective_supertypes if sid in resolved.symbols
+            ]
+        if sym.inherited_attributes:
+            attrs["inherited_attributes"] = list(sym.inherited_attributes)
+        if sym.inherited_ports:
+            attrs["inherited_ports"] = list(sym.inherited_ports)
         attrs["is_definition"] = sym.is_definition
         attrs["qualified_name"] = sym.qualified_name
         attrs["has_explicit_id"] = sym.has_explicit_id
@@ -918,7 +1132,7 @@ def project_to_ir(
                         "attributes": {"sysml_kind": "allocate"},
                     }
                 )
-            elif src.kind == "part" and dst.kind == "part" and _is_hardware_node(dst):
+            elif src.kind == "part" and dst.kind == "part" and _is_hardware_node(dst, resolved.symbols):
                 relations.append(
                     {
                         "id": link["id"],

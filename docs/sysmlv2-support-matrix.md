@@ -8,8 +8,9 @@
 
 | Construct | Status | Notes |
 | :--- | :---: | :--- |
-| `package`, `private/public import` (`Pkg::*`, `Pkg::Name`) | **Supported** | Multi-file resolution across all `.sysml` files in the verified project directory |
-| `part def` / `part`, `#hardware`, `#actor`, `: Type`, `:> Base`, `:>> Redef`, `[mult]` | **Supported** | Exact `span` and identifier `name_span` tracked; CRLF and LF preserved |
+| `package`, `private/public import` (`Pkg::*`, `Pkg::Name`) | **Supported** | Multi-file resolution across all `.sysml` and `.kerml` files in the verified project directory or `.kpar` archive |
+| `part def` / `part`, `#hardware`, `#actor`, `: Type`, `:> Base`, `:>> Redef`, `[mult]` | **Supported** | Exact `span` and identifier `name_span` tracked; supports KerML `specializes`/`subsets`/`redefines`/`typed by` synonyms; CRLF and LF preserved |
+| KerML declarations (`classifier`, `struct`, `datatype`, `class`, `behavior`, `function`, `feature`, `step`, `.kerml`) | **Supported** | Clean-room KerML textual declarations resolved alongside `.sysml` files |
 | `port def` / `port` (`in`/`out`/`inout`, conjugate `~Type`) | **Supported** | Automatic `item_type` & direction inference from `PortDefinition` |
 | `item def` / `item`, `attribute` with numeric `[unit]` brackets | **Supported** | Extracts numeric values & units (e.g. `90 [MMAC/s]`, `1.8 [ms]`) |
 | `action def` / `action`, `perform action` / `perform` | **Supported** | Maps inline `perform action` and explicit `allocate` to allocations |
@@ -29,11 +30,12 @@
 
 | Capability | Status | Notes |
 | :--- | :---: | :--- |
-| Multi-file project resolution (same file set across `inspect`, `lint`, `writer`, `syson`, `lsp`) | **Supported** | Reports `files_verified` and `files_analyzed` separately |
-| Lexical scoping, wildcard & direct imports, dotted feature chains | **Supported** | Exact `RefOccurrence` token spans tracked for every resolved reference |
+| Multi-file & `.kpar` project resolution (same source set across `inspect`, `lint`, `writer`, `syson`, `lsp`) | **Supported** | Supports `.sysml`, `.kerml`, and verified `.kpar` project archives (ZipSlip & `.meta.json` SHA-256 verification); reports `files_verified` and `files_analyzed` separately |
+| Lexical scoping, wildcard & direct imports, transitive dotted feature chains | **Supported** | Exact `RefOccurrence` token spans tracked for every resolved reference |
+| KerML specialization (`:>`) & redefinition (`:>>`) inheritance + cycle detection | **Supported** | Transitive attribute, unit, hardware-node, and port inheritance; `:>>` overrides parent defaults; circular specialization hierarchies emit `SYS-009`; subtype-aware `FED-002` boundary checks |
 | Duplicate qualified name & duplicate `@seh::id` collision detection | **Supported** | Emits `SYS-008` with both colliding source spans; never overwrites |
-| OMG Standard Libraries (`ScalarValues`, `ISQ`, `SI`, `SysML` kernel library) | **Partial** | Common scalar/unit type names (`Real`, `Integer`, `Boolean`, `String`, `ISQ`, `SI`) recognized; full KerML/ISQ library loading & dimensional unit algebra are **not** implemented |
-| Independent OMG SysML 2.0 native validator | **Not Run** | SEH's `SYS-001..SYS-008` linter is a deterministic static check, **not** an OMG conformance certification |
+| OMG Standard Libraries (`ScalarValues`, `ISQ`, `SI`, `Quantities`) & SI/ISQ dimensional algebra (`kerml_units.py`) | **Supported (Clean-Room)** | Recognizes standard KerML/SysML v2 library namespaces & scalar/ISQ types without false `SYS-002`; exact integer-vector SI/ISQ dimensional algebra supports base, prefixed, and compound derived units (`mW*h -> mWh`, `W*s -> J`, `KiB/s -> kbps`, `mA*V -> mW`, `MHz -> Hz`); full OMG `.kerml` library execution is **not** loaded |
+| Independent OMG SysML 2.0 / KerML native validator | **Not Run** | SEH's `SYS-001..SYS-009` linter is a deterministic static check, **not** an OMG conformance certification |
 
 ---
 

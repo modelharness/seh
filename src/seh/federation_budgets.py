@@ -29,22 +29,16 @@ from typing import Any
 
 from . import codesign, evidence
 from .backends import FederatedBundle, load_federated_bundle
+from .backends.sysmlv2.kerml_units import (
+    convert_unit as _kerml_convert_unit,
+    is_time_unit as _kerml_is_time_unit,
+    units_compatible as _kerml_units_compatible,
+)
 from .inspection import InspectionError, inside
 from .ir import compute_analysis_digest
 
 MAPPING_SCHEMA_VERSION = 1
 
-# Dimension -> {unit: factor_to_canonical_base}
-_UNIT_TABLE: dict[str, dict[str, float]] = {
-    "time": {"ns": 1e-6, "us": 1e-3, "ms": 1.0, "s": 1000.0},
-    "memory": {"B": 1.0 / 1024.0, "KiB": 1.0, "MiB": 1024.0, "KB": 1000.0 / 1024.0, "MB": 1_000_000.0 / 1024.0},
-    "compute": {"KMAC/s": 1e-3, "MMAC/s": 1.0, "GMAC/s": 1000.0},
-    "power": {"uW": 1e-3, "mW": 1.0, "W": 1000.0},
-    "bandwidth": {"bps": 1e-3, "kbps": 1.0, "Mbps": 1000.0},
-}
-_UNIT_DIMENSION: dict[str, str] = {
-    unit: dim for dim, units in _UNIT_TABLE.items() for unit in units
-}
 _SUPPORTED_AGGREGATIONS: frozenset[str] = frozenset({"replace_sequential_sum", "replace_sum", "replace_max"})
 _VALID_COVERAGE_MODES: frozenset[str] = frozenset({"strict", "partial"})
 _VALID_RECONCILIATION_POLICIES: frozenset[str] = frozenset({"strict_equivalent", "advisory"})
@@ -52,21 +46,12 @@ _STATUS_SEVERITY: dict[str, int] = {"within": 0, "reserve": 1, "over": 2, "unkno
 
 
 def convert_unit(value: float, from_unit: str, to_unit: str) -> float:
-    """Convert ``value`` between compatible engineering units, rejecting incompatible dimensions."""
+    """Convert ``value`` between compatible SI/ISQ engineering units, rejecting incompatible dimensions."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
         raise ValueError(f"Contribution value must be a finite number, got {value!r}")
     if from_unit == to_unit:
         return float(value)
-    dim_from = _UNIT_DIMENSION.get(from_unit)
-    dim_to = _UNIT_DIMENSION.get(to_unit)
-    if dim_from is None or dim_to is None:
-        raise ValueError(f"Unsupported engineering unit conversion: '{from_unit}' -> '{to_unit}'")
-    if dim_from != dim_to:
-        raise ValueError(
-            f"Incompatible unit dimensions: '{from_unit}' ({dim_from}) cannot convert to '{to_unit}' ({dim_to})"
-        )
-    base_val = float(value) * _UNIT_TABLE[dim_from][from_unit]
-    return base_val / _UNIT_TABLE[dim_to][to_unit]
+    return _kerml_convert_unit(float(value), from_unit, to_unit)
 
 
 def _round6(val: float) -> float:
@@ -368,9 +353,7 @@ def evaluate_federated_codesign(
         if not target_unit:
             target_unit = canonical_unit
         else:
-            dim_target = _UNIT_DIMENSION.get(target_unit)
-            dim_canon = _UNIT_DIMENSION.get(canonical_unit)
-            if dim_target is None or dim_canon is None or dim_target != dim_canon:
+            if not _kerml_units_compatible(target_unit, canonical_unit):
                 indeterminate_findings.append(
                     {
                         "code": "FB-003",
@@ -776,7 +759,7 @@ def evaluate_federated_codesign(
                 attrs = elem.get("attributes") or {}
                 units = attrs.get("_units") or elem.get("units") or {}
                 for fname, uval in sorted(units.items()):
-                    if _UNIT_DIMENSION.get(str(uval)) == "time" and fname in attrs:
+                    if _kerml_is_time_unit(str(uval)) and fname in attrs:
                         sub_time_triples.append((sub_mid, eid, fname))
             # Check for unmapped timing actions (catches both without-net and without-map!)
             for triple in sub_time_triples:

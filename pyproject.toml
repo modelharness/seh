@@ -62,7 +62,7 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 
 [[tool.mypy.overrides]]
-module = ["seh.budgets", "seh.trades", "seh.layout", "seh.mcp_server", "seh.reqif", "seh.icd", "seh.provenance", "seh.linter", "seh.codesign", "seh.alternatives", "seh.federation_budgets", "seh.federation_impact", "seh.ir", "seh.backends", "seh.backends.base", "seh.backends.capella", "seh.backends.sysmlv2", "seh.backends.sysmlv2.parser", "seh.backends.sysmlv2.resolver", "seh.backends.sysmlv2.backend", "seh.backends.sysmlv2.linter_rules", "seh.backends.sysmlv2.writer", "seh.backends.sysmlv2.diff", "seh.backends.sysmlv2.syson", "seh.backends.sysmlv2.lsp"]
+module = ["seh.budgets", "seh.trades", "seh.layout", "seh.mcp_server", "seh.reqif", "seh.icd", "seh.provenance", "seh.linter", "seh.codesign", "seh.alternatives", "seh.federation_budgets", "seh.federation_impact", "seh.ir", "seh.backends", "seh.backends.base", "seh.backends.capella", "seh.backends.sysmlv2", "seh.backends.sysmlv2.parser", "seh.backends.sysmlv2.resolver", "seh.backends.sysmlv2.kerml_units", "seh.backends.sysmlv2.kpar", "seh.backends.sysmlv2.backend", "seh.backends.sysmlv2.linter_rules", "seh.backends.sysmlv2.writer", "seh.backends.sysmlv2.diff", "seh.backends.sysmlv2.syson", "seh.backends.sysmlv2.lsp"]
 disallow_untyped_defs = true
 check_untyped_defs = true
 no_implicit_optional = true

@@ -19,6 +19,7 @@ from ...evidence import digest
 from ...inspection import InspectionError, hashes, verify_reference
 from ...ir import ArchitectureGraph, DEFAULT_MODEL_ID
 from ..base import BackendCapabilities, load_project_config
+from .kpar import kpar_verified_hashes, read_kpar
 from .resolver import (
     ResolvedModel,
     collect_project_sysml_files,
@@ -65,8 +66,13 @@ class SysMLv2Backend:
     )
 
     def _load_target(self, root: Path, workcopy: str | None = None) -> tuple[Path, Path, dict[str, str], str]:
-        """Return ``(entry, source_dir, verified_hashes, model_name)``."""
+        """Return ``(entry, source_dir_or_kpar, verified_hashes, model_name)``."""
         root = root.resolve()
+        # Direct .kpar archive mount (e.g. federated subsystem pointing to a .kpar file)
+        if root.is_file() and root.suffix.lower() == ".kpar":
+            kpar = read_kpar(root)
+            return root, root, kpar_verified_hashes(kpar), kpar.name
+
         cfg_file = root / "config/model.toml"
         if cfg_file.is_file():
             cfg = load_project_config(root, require_reference=workcopy is None)
@@ -76,22 +82,39 @@ class SysMLv2Backend:
                 folder, state, actual = load_state(root, workcopy, strict=False)
                 project_dir = folder / "project"
                 entry = project_dir / state["entrypoint"]
+                if entry.is_file() and entry.suffix.lower() == ".kpar":
+                    kpar = read_kpar(entry)
+                    merged = dict(actual)
+                    merged.update(kpar_verified_hashes(kpar))
+                    return entry, entry, merged, cfg.name or kpar.name
                 return entry, project_dir, actual, cfg.name or entry.stem
             entry, actual = verify_reference(root, cfg.raw["reference_model"])
+            if entry.is_file() and entry.suffix.lower() == ".kpar":
+                kpar = read_kpar(entry)
+                merged = dict(actual)
+                merged.update(kpar_verified_hashes(kpar))
+                return entry, entry, merged, cfg.name or kpar.name
             return entry, entry.parent, actual, cfg.name
 
         # Mounted federated subsystem directory (no nested config/model.toml required)
         sysml_files = collect_project_sysml_files(root)
         if not sysml_files:
-            raise InspectionError(f"No .sysml model files found under {root}")
+            raise InspectionError(f"No .sysml or .kerml model files found under {root}")
         actual = hashes(root)
         return root, root, actual, root.name
+
+    @staticmethod
+    def _recheck_hashes(source_target: Path, before: dict[str, str]) -> bool:
+        if source_target.is_file() and source_target.suffix.lower() == ".kpar":
+            fresh = kpar_verified_hashes(read_kpar(source_target))
+            return all(before.get(k) == v for k, v in fresh.items())
+        return hashes(source_target) == before
 
     def inspect(self, root: Path, workcopy: str | None = None) -> dict[str, Any]:
         entry, source_dir, before, model_name = self._load_target(root, workcopy=workcopy)
         resolved = resolve_path(source_dir)
-        if hashes(source_dir) != before:
-            raise InspectionError("Source .sysml files changed during inspection")
+        if not self._recheck_hashes(source_dir, before):
+            raise InspectionError("Source .sysml/.kerml/.kpar files changed during inspection")
 
         base_digest = digest(before)
         cache_resolved_model(base_digest, resolved)
@@ -154,8 +177,8 @@ class SysMLv2Backend:
     def model_context(self, root: Path, workcopy: str | None = None) -> dict[str, Any]:
         _, source_dir, before, _ = self._load_target(root, workcopy=workcopy)
         resolved = resolve_path(source_dir)
-        if hashes(source_dir) != before:
-            raise InspectionError("Source .sysml files changed while building evidence context")
+        if not self._recheck_hashes(source_dir, before):
+            raise InspectionError("Source .sysml/.kerml/.kpar files changed while building evidence context")
 
         base_digest = digest(before)
         cache_resolved_model(base_digest, resolved)

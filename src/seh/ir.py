@@ -761,34 +761,63 @@ def compose(
             )
             continue
 
-        # Item type contract check (retains FED-002 AND quarantines invalid edge!)
+        # Item type contract check (retains FED-002 AND quarantines invalid edge;
+        # accepts declared KerML subtypes e.g. `item def EnhancedAudioFrame :> AudioFrame`).
         actual_item_type = sub_attrs.get("item_type")
-        if binding.expected_item_type is not None and actual_item_type != binding.expected_item_type:
-            _quarantine(
-                quarantined_bindings,
-                merged_issues,
-                binding=binding,
-                code="FED-002",
-                message=(
-                    f"Boundary contract mismatch on '{binding.id}': expected item type "
-                    f"'{binding.expected_item_type}', found '{actual_item_type}'"
-                ),
-                remediation=f"Align the SysML v2 port item type with '{binding.expected_item_type}'.",
-            )
-            continue
-        if binding.expected_item_type is None and inferred_sys_items and actual_item_type not in inferred_sys_items:
-            _quarantine(
-                quarantined_bindings,
-                merged_issues,
-                binding=binding,
-                code="FED-002",
-                message=(
-                    f"Boundary contract mismatch on '{binding.id}': Capella endpoint carries "
-                    f"{sorted(inferred_sys_items)}, found '{actual_item_type}'"
-                ),
-                remediation="Align the SysML v2 port item type with the Capella ExchangeItem.",
-            )
-            continue
+
+        def _matches_item_type(expected_type: str) -> tuple[bool, bool]:
+            if actual_item_type == expected_type:
+                return True, False
+            if not actual_item_type:
+                return False, False
+            if expected_type in (sub_attrs.get("item_supertypes") or ()):
+                return True, True
+            for el in target_sub.elements.values():
+                el_attrs = el.get("attributes") or {}
+                if el.get("name") == actual_item_type or el_attrs.get("qualified_name") == actual_item_type:
+                    supers = set(el_attrs.get("supertype_names") or ()) | set(el_attrs.get("supertype_qnames") or ())
+                    if expected_type in supers:
+                        return True, True
+            return False, False
+
+        subtype_matched = False
+        if binding.expected_item_type is not None:
+            ok_type, is_sub = _matches_item_type(binding.expected_item_type)
+            if not ok_type:
+                _quarantine(
+                    quarantined_bindings,
+                    merged_issues,
+                    binding=binding,
+                    code="FED-002",
+                    message=(
+                        f"Boundary contract mismatch on '{binding.id}': expected item type "
+                        f"'{binding.expected_item_type}', found '{actual_item_type}'"
+                    ),
+                    remediation=f"Align the SysML v2 port item type with '{binding.expected_item_type}'.",
+                )
+                continue
+            subtype_matched = is_sub
+        elif inferred_sys_items:
+            matched_any = False
+            for exp_item in sorted(inferred_sys_items):
+                ok_type, is_sub = _matches_item_type(exp_item)
+                if ok_type:
+                    matched_any = True
+                    subtype_matched = is_sub
+                    break
+            if not matched_any:
+                _quarantine(
+                    quarantined_bindings,
+                    merged_issues,
+                    binding=binding,
+                    code="FED-002",
+                    message=(
+                        f"Boundary contract mismatch on '{binding.id}': Capella endpoint carries "
+                        f"{sorted(inferred_sys_items)}, found '{actual_item_type}'"
+                    ),
+                    remediation="Align the SysML v2 port item type with the Capella ExchangeItem.",
+                )
+                continue
 
         # Optional unit check
         if binding.expected_unit is not None:
@@ -825,6 +854,7 @@ def compose(
                         "system_endpoint_kind": sys_ep_kind,
                         **({"direction": actual_dir} if actual_dir else {}),
                         **({"item_type": actual_item_type} if actual_item_type else {}),
+                        **({"subtype_match": True} if subtype_matched else {}),
                         **(
                             {"expected_item_type": binding.expected_item_type}
                             if binding.expected_item_type is not None

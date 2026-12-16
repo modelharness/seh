@@ -335,8 +335,11 @@ def load_federated_bundle(
         for sub in cfg.subsystems:
             sub_backend = get_backend(sub.backend)
             sub_entry = inside(root, sub.entrypoint)
-            sub_root = sub_entry.parent
-            sub_ctx = sub_backend.model_context(sub_root, workcopy=None)
+            if not sub_entry.exists():
+                raise InspectionError(f"Mounted subsystem entrypoint does not exist: {sub.entrypoint}")
+            is_kpar_mount = sub_entry.is_file() and sub_entry.suffix.lower() == ".kpar"
+            sub_target = sub_entry if is_kpar_mount else sub_entry.parent
+            sub_ctx = sub_backend.model_context(sub_target, workcopy=None)
             sub_graph = sub_backend.project(sub_ctx, model_id=sub.model_id)
             sub_contexts[sub.model_id] = sub_ctx
             sub_graphs_map[sub.model_id] = sub_graph
@@ -346,10 +349,15 @@ def load_federated_bundle(
                 "manifest": sub.manifest.replace("\\", "/") if sub.manifest else None,
                 "refines_component_id": sub.refines_component_id,
                 "root_element_id": sub.root_element_id,
+                **({"format": "kpar"} if is_kpar_mount else {}),
             }
-            for fpath in sorted(p for p in sub_root.rglob("*") if p.is_file()):
-                rel = fpath.relative_to(root).as_posix()
-                frozen_hashes[rel] = _sha256_file(fpath)
+            if is_kpar_mount:
+                rel = sub_entry.relative_to(root).as_posix()
+                frozen_hashes[rel] = _sha256_file(sub_entry)
+            else:
+                for fpath in sorted(p for p in sub_target.rglob("*") if p.is_file()):
+                    rel = fpath.relative_to(root).as_posix()
+                    frozen_hashes[rel] = _sha256_file(fpath)
             if sub.boundary_contract:
                 cpath = inside(root, sub.boundary_contract)
                 if cpath.is_file():

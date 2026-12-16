@@ -107,10 +107,24 @@ class ParseResult:
 
 
 _TWO_CHAR_OPS = frozenset({"::", ":>", "..", "->", "!=", "<=", ">=", "=="})
-_SINGLE_CHAR_OPS = frozenset("{}()[];:,.=@#*<>~+-/")
+_SINGLE_CHAR_OPS = frozenset("{}()[];:,.=@#*<>~+-/^%")
 
 _PREFIX_MODIFIERS = frozenset(
-    {"abstract", "ref", "readonly", "derived", "variation", "variant", "individual", "private", "public", "protected"}
+    {
+        "abstract",
+        "ref",
+        "readonly",
+        "derived",
+        "variation",
+        "variant",
+        "individual",
+        "private",
+        "public",
+        "protected",
+        "composite",
+        "portion",
+        "const",
+    }
 )
 _DIRECTIONS = frozenset({"in", "out", "inout"})
 _DEF_KINDS = frozenset(
@@ -133,8 +147,19 @@ _DEF_KINDS = frozenset(
         "viewpoint",
         "occurrence",
         "enumeration",
+        # KerML textual notation keywords
+        "classifier",
+        "struct",
+        "datatype",
+        "class",
+        "behavior",
+        "function",
+        "feature",
+        "step",
+        "expr",
     }
 )
+_KERML_IMPLICIT_DEF_KINDS = frozenset({"classifier", "struct", "datatype", "class", "behavior", "function"})
 
 
 def tokenize(text: str, filename: str = "<memory>") -> tuple[list[Token], list[SyntaxDiagnostic]]:
@@ -918,8 +943,14 @@ class _Parser:
         conjugated = False
         while True:
             tok = self.peek()
-            if tok.kind == "OP" and tok.value == ":":
-                self.next()
+            if (tok.kind == "OP" and tok.value == ":") or (
+                tok.kind == "IDENT" and tok.value == "typed" and self.peek(1).kind == "IDENT" and self.peek(1).value == "by"
+            ):
+                if tok.kind == "IDENT":
+                    self.next()
+                    self.next()
+                else:
+                    self.next()
                 if self.match_op("~"):
                     conjugated = True
                 q, sp = self.parse_qualified_name_with_span()
@@ -936,7 +967,9 @@ class _Parser:
                         if sp2 is not None:
                             ref_spans.setdefault("typed_by", []).append(sp2)
                 continue
-            if tok.kind == "OP" and tok.value == ":>":
+            if (tok.kind == "OP" and tok.value == ":>") or (
+                tok.kind == "IDENT" and tok.value in ("specializes", "subsets")
+            ):
                 self.next()
                 q, sp = self.parse_qualified_name_with_span()
                 if q:
@@ -950,13 +983,19 @@ class _Parser:
                         if sp2 is not None:
                             ref_spans.setdefault("specializes", []).append(sp2)
                 continue
-            if tok.kind == "OP" and tok.value == ":>>":
+            if (tok.kind == "OP" and tok.value == ":>>") or (tok.kind == "IDENT" and tok.value == "redefines"):
                 self.next()
                 q, sp = self.parse_qualified_name_with_span()
                 if q:
                     redefines.append(q)
                     if sp is not None:
                         ref_spans.setdefault("redefines", []).append(sp)
+                while self.match_op(","):
+                    q2, sp2 = self.parse_qualified_name_with_span()
+                    if q2:
+                        redefines.append(q2)
+                        if sp2 is not None:
+                            ref_spans.setdefault("redefines", []).append(sp2)
                 continue
             break
         return typed_by, specializes, redefines, conjugated, ref_spans
@@ -970,12 +1009,15 @@ class _Parser:
         direction: str | None,
     ) -> SysMLNode:
         self.next()  # keyword
-        is_def = self.match_kw("def")
+        is_def = self.match_kw("def") or (kind in _KERML_IMPLICIT_DEF_KINDS)
         short, short_span = self.parse_short_name()
 
         name = ""
         name_span: Span | None = short_span
-        if self.peek().kind in ("IDENT", "QUOTED_IDENT") and self.peek().value != "connect":
+        if (
+            self.peek().kind in ("IDENT", "QUOTED_IDENT")
+            and self.peek().value not in ("connect", "specializes", "subsets", "redefines", "typed")
+        ):
             ntok = self.next()
             name = ntok.value
             name_span = self._tok_span(ntok)
@@ -1004,9 +1046,10 @@ class _Parser:
             val, unit = self.parse_value_and_unit()
 
         children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
+        inferred_name = name or (short or (redefines[0].rsplit("::", 1)[-1] if redefines else ""))
         return SysMLNode(
             kind=kind,
-            name=name or (short or ""),
+            name=inferred_name,
             name_span=name_span,
             short_name=short,
             short_name_span=short_span,

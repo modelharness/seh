@@ -89,6 +89,13 @@ SYSML_RULES: dict[str, SysMLRuleSpec] = {
             "Rename the duplicate declaration so every qualified name in a package is unique.",
         ),
         SysMLRuleSpec(
+            "SYS-009",
+            "error",
+            "Hygiene",
+            "KerML/SysML v2 specialization cycle",
+            "Break the circular `:>` specialization or typing inheritance cycle so the type hierarchy is a DAG.",
+        ),
+        SysMLRuleSpec(
             "FED-001",
             "error",
             "Traceability",
