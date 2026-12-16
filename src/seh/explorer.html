@@ -741,8 +741,8 @@ const tcriteria=trade?(isV2Trade?trade.inputs.score_criteria:{
     providers:{label:"Provider count",unit:"",direction:"max",bounds:trade.inputs.bounds.providers}
 }):{};
 const tfields=Object.fromEntries(Object.entries(tcriteria).map(([k,d])=>[k,d.label||k]));
-let tprofile=trade?Object.keys(trade.profiles)[0]:"",tprefs;
-if(trade){pages.splice(1,0,"Trade study");if(family)page="Trade study";tprefs=structuredClone(trade.inputs.profiles[tprofile])}
+let tprofile=trade?Object.keys(trade.profiles)[0]:"",tprefs,tsortKey="score",tsortDir="desc",tparetoX="",tparetoY="";
+if(trade){pages.splice(1,0,"Trade study");if(family)page="Trade study";tprefs=structuredClone(trade.inputs.profiles[tprofile]);const ck=Object.keys(tfields);tparetoX=ck.includes("cost")?"cost":(ck[0]||"");tparetoY=ck.includes("runtime_h")?"runtime_h":(ck[1]||ck[0]||"");}
 const getReqProviders=p=>isV2Trade?(p.required_providers||[]):(p.required||[]);
 const setReqProviders=(p,arr)=>{if(isV2Trade)p.required_providers=arr;else p.required=arr;};
 function describeInputsJS(inp){
@@ -842,6 +842,80 @@ function tradeView(){
     <button id="tradeDownload">Download preferences</button></div></section>
     <div id="tradeResult">${tradeResult()}</div>`;
 }
+function computeParetoJS(rankedRows,critKeys){
+    const dirs=Object.fromEntries(critKeys.map(k=>[k,tcriteria[k]?.direction||"min"]));
+    const tol=1e-12;
+    const dom=(a,b)=>{
+        let better=false;
+        for(const k of critKeys){
+            const va=Number(a.c.values[k]),vb=Number(b.c.values[k]);
+            if(!Number.isFinite(va)||!Number.isFinite(vb))return false;
+            if(dirs[k]==="min"){if(va>vb+tol)return false;if(va<vb-tol)better=true;}
+            else{if(va<vb-tol)return false;if(va>vb+tol)better=true;}
+        }
+        return better;
+    };
+    const frontier=[],dominated=[];
+    for(const r of rankedRows){
+        const by=rankedRows.filter(o=>o.c.id!==r.c.id&&dom(o,r)).map(o=>o.c.id).sort();
+        if(by.length)dominated.push({r,by}); else frontier.push(r);
+    }
+    return {frontier,dominated};
+}
+function renderParetoSection(rankedRows,leadIds){
+    const critKeys=Object.keys(tfields);
+    if(!rankedRows.length||critKeys.length<2)return "";
+    const xk=critKeys.includes(tparetoX)?tparetoX:critKeys[0];
+    const yk=critKeys.includes(tparetoY)&&tparetoY!==xk?tparetoY:(critKeys.find(k=>k!==xk)||critKeys[0]);
+    const pf=computeParetoJS(rankedRows,critKeys);
+    const frontIds=new Set(pf.frontier.map(r=>r.c.id));
+    const xs=rankedRows.map(r=>Number(r.c.values[xk])).filter(Number.isFinite);
+    const ys=rankedRows.map(r=>Number(r.c.values[yk])).filter(Number.isFinite);
+    const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+    const padX=(maxX-minX)||1,padY=(maxY-minY)||1;
+    const W=520,H=220,ML=52,MR=18,MT=16,MB=34,pw=W-ML-MR,ph=H-MT-MB;
+    const sx=v=>ML+((v-minX)/padX)*pw;
+    const sy=v=>MT+ph-((v-minY)/padY)*ph;
+    const pts=rankedRows.map(r=>{
+        const vx=Number(r.c.values[xk]),vy=Number(r.c.values[yk]);
+        if(!Number.isFinite(vx)||!Number.isFinite(vy))return "";
+        const isFront=frontIds.has(r.c.id),isLead=leadIds.has(r.c.id);
+        const fill=isLead?"#155eef":(isFront?"#12b76a":"#98a2b3");
+        const rad=isLead?7:(isFront?5.5:4.5);
+        return `<g><circle cx="${sx(vx).toFixed(1)}" cy="${sy(vy).toFixed(1)}" r="${rad}" fill="${fill}" stroke="#101828" stroke-width="${isLead?1.8:1}"><title>${esc(r.c.id)}: ${esc(tfields[xk])}=${bfmt(vx)}, ${esc(tfields[yk])}=${bfmt(vy)} (${isFront?"Pareto frontier":"Dominated"})</title></circle><text x="${(sx(vx)+8).toFixed(1)}" y="${(sy(vy)+4).toFixed(1)}" font-size="10" fill="currentColor">${esc(r.c.id.split(" / ").slice(0,2).join(" / "))}</text></g>`;
+    }).join("");
+    const xDir=tcriteria[xk]?.direction==="max"?"higher is better":"lower is better";
+    const yDir=tcriteria[yk]?.direction==="max"?"higher is better":"lower is better";
+    const svg=`<svg role="img" aria-label="Pareto frontier plot of eligible candidates (${esc(tfields[xk])} vs ${esc(tfields[yk])})" viewBox="0 0 ${W} ${H}" style="width:100%;max-width:560px;height:auto;border:1px solid var(--line);border-radius:8px;background:var(--bg)">
+      <line x1="${ML}" y1="${MT+ph}" x2="${ML+pw}" y2="${MT+ph}" stroke="currentColor" stroke-opacity="0.35"/>
+      <line x1="${ML}" y1="${MT}" x2="${ML}" y2="${MT+ph}" stroke="currentColor" stroke-opacity="0.35"/>
+      <text x="${ML+pw/2}" y="${H-8}" text-anchor="middle" font-size="11" fill="currentColor">${esc(tfields[xk])} (${xDir})</text>
+      <text x="14" y="${MT+ph/2}" text-anchor="middle" font-size="11" fill="currentColor" transform="rotate(-90 14 ${MT+ph/2})">${esc(tfields[yk])} (${yDir})</text>
+      ${pts}</svg>`;
+    const domMap=Object.fromEntries(pf.dominated.map(d=>[d.r.c.id,d.by]));
+    const rowsHtml=[...pf.frontier.map(r=>({r,st:"Pareto frontier",by:""})),...pf.dominated.map(d=>({r:d.r,st:"Dominated",by:d.by.join(", ")}))]
+      .map(({r,st,by})=>`<tr><th scope="row">${esc(r.c.id)}</th><td>${esc(st)}${leadIds.has(r.c.id)?" · Weighted winner":""}</td><td>${esc(by||"—")}</td>${critKeys.map(k=>`<td>${bfmt(r.c.values[k])}</td>`).join("")}</tr>`).join("");
+    return `<section><h3>Pareto frontier · eligible candidates only (${pf.frontier.length} non-dominated, ${pf.dominated.length} dominated)</h3>
+      <p class="sub">Infeasible and blocked designs are excluded before Pareto evaluation. Blue = weighted winner, green = Pareto frontier, gray = dominated.</p>
+      <div class="row"><label>X axis <select data-pareto-axis="x">${critKeys.map(k=>`<option value="${esc(k)}" ${k===xk?"selected":""}>${esc(tfields[k])}</option>`).join("")}</select></label>
+      <label>Y axis <select data-pareto-axis="y">${critKeys.map(k=>`<option value="${esc(k)}" ${k===yk?"selected":""}>${esc(tfields[k])}</option>`).join("")}</select></label></div>
+      ${svg}
+      <div class="scroll"><table class="family"><thead><tr><th scope="col">Candidate</th><th scope="col">Pareto status</th><th scope="col">Dominated by</th>${critKeys.map(k=>`<th scope="col">${esc(tfields[k])} (${tcriteria[k]?.direction||"min"})</th>`).join("")}</tr></thead><tbody>${rowsHtml}</tbody></table></div></section>`;
+}
+function renderSweepsSection(){
+    const sweeps=trade.sensitivity_sweeps||[];
+    if(!sweeps.length)return "";
+    return `<section><h3>Deterministic sensitivity sweeps</h3><p class="sub">One-at-a-time bounded parameter sweeps (sampled thresholds; no invented probability distributions).</p>`
+      +sweeps.map(sw=>{
+        const fi=Object.entries(sw.first_infeasible_points||{});
+        const wc=sw.winner_changes||[];
+        const rows=(sw.samples||[]).map(s=>`<tr><th scope="row">${bfmt(s.sample_value)} ${esc(sw.unit||"")}</th><td>${s.eligible_count}</td><td>${esc((s.leading_candidates||[]).join(", ")||"None")}</td><td>${esc((s.affected_requirements||[]).join(", ")||"—")}</td></tr>`).join("");
+        return `<details class="line" open><summary><b>${esc(sw.label||sw.id)}</b> · ${esc(sw.kind)} (${bfmt(sw.range.start)}..${bfmt(sw.range.stop)} step ${bfmt(sw.range.step)} ${esc(sw.unit||"")}) · ${esc(sw.threshold_kind||"sampled")}</summary>
+          ${fi.length?`<ul>${fi.map(([cid,info])=>`<li><b>First infeasible (${esc(cid)}):</b> ${bfmt(info.sample_value)} ${esc(info.unit||"")} (last feasible ${bfmt(info.last_feasible_value)} ${esc(info.unit||"")}, ${esc(info.threshold_kind||"sampled")}) — ${esc((info.reasons||[]).join("; "))}</li>`).join("")}</ul>`:""}
+          ${wc.length?`<ul>${wc.map(c=>`<li><b>Winner change at ${bfmt(c.at_value)} ${esc(c.unit||"")}:</b> ${esc((c.previous_leaders||[]).join(", ")||"None")} → ${esc((c.new_leaders||[]).join(", ")||"None")}</li>`).join("")}</ul>`:""}
+          <div class="scroll"><table class="family"><thead><tr><th scope="col">Sample</th><th scope="col">Eligible</th><th scope="col">Leading candidate(s)</th><th scope="col">Affected requirements</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+      }).join("")+`</section>`;
+}
 function tradeResult(){
     const total=Object.values(tprefs.weights).reduce((s,v)=>s+v,0);
     const badCap=!isV2Trade&&(tprefs.cost_cap<0||tprefs.cost_cap>1e10);
@@ -868,21 +942,29 @@ function tradeResult(){
     }
     ranked.sort((a,b)=>b.points-a.points||a.c.id.localeCompare(b.c.id));
     const leads=ranked.filter(r=>Math.abs(r.points-ranked[0].points)<1e-9);
+    const leadIds=new Set(leads.map(r=>r.c.id));
     const first=leads[0]?.c;
     const summary=leads.length?leads.map(r=>esc(r.c.id)).join(" · "):"No eligible design";
-    const bars=ranked.map(({c,points})=>`<tr><th scope="row">${esc(c.id)}<div class="bbar"><i style="width:${points}%"></i></div></th>
+    const sortedForTable=[...ranked].sort((a,b)=>{
+        const dir=tsortDir==="asc"?1:-1;
+        if(tsortKey==="score")return dir*(a.points-b.points)||a.c.id.localeCompare(b.c.id);
+        const av=Number(a.c.values[tsortKey]),bv=Number(b.c.values[tsortKey]);
+        return dir*(av-bv)||a.c.id.localeCompare(b.c.id);
+    });
+    const bars=sortedForTable.map(({c,points})=>`<tr><th scope="row">${esc(c.id)}<div class="bbar"><i style="width:${points}%"></i></div></th>
     <td><b>${bfmt(points)}</b></td>${Object.keys(tfields).map(k=>`<td>${bfmt(c.values[k])}</td>`).join("")}</tr>`).join("");
-    const critHeaders=Object.entries(tcriteria).map(([k,d])=>`<th>${esc(d.unit?`${d.label||k} (${d.unit})`:(d.label||k))}</th>`).join("");
+    const sortArrow=k=>tsortKey===k?(tsortDir==="asc"?" ▲":" ▼"):"";
+    const critHeaders=Object.entries(tcriteria).map(([k,d])=>`<th scope="col"><button type="button" data-tsort="${esc(k)}" style="all:unset;cursor:pointer;font-weight:inherit">${esc(d.unit?`${d.label||k} (${d.unit})`:(d.label||k))}${sortArrow(k)}</button></th>`).join("");
     const exclMetrics=c=>Object.entries(tcriteria).slice(0,4).map(([k,d])=>`${esc(d.label||k)} ${bfmt(c.values[k])}${d.unit?" "+esc(d.unit):""}`).join(" · ");
     return `<section><div role="status" class="tradelead"><small>${leads.length>1?"TIED LEADERS":"RECOMMENDATION"} · ${ranked.length} OF ${trade.candidates.length} ELIGIBLE</small><h2>${summary}</h2>
     ${first?`<p>${bfmt(leads[0].points)} / 100 points · ${esc(first.default)} default · ${esc(describeInputsJS(first.inputs))}</p>`:"<p>Review the exclusions below before changing constraints.</p>"}</div>
-    ${first?`<div class="scroll"><table class="family"><thead><tr><th>Configuration</th><th>Score</th>${critHeaders}</tr></thead><tbody>${bars}</tbody></table></div>
+    ${first?`<div class="scroll"><table class="family"><thead><tr><th scope="col">Configuration</th><th scope="col"><button type="button" data-tsort="score" style="all:unset;cursor:pointer;font-weight:inherit">Score${sortArrow("score")}</button></th>${critHeaders}</tr></thead><tbody>${bars}</tbody></table></div>
     <h3>Score breakdown · ${esc(first.product)}</h3><div class="tweights">${Object.entries(tfields).map(([k,l])=>`<div>${esc(l)}<br><b>${bfmt((first.scores[k]??0)*tprefs.weights[k]/total)} pts</b><br><small>${bfmt(tprefs.weights[k]*100/total)}% weight</small></div>`).join("")}</div>`:""}
     <details class="line" ${!first?"open":""}><summary>Excluded designs · ${out.length}</summary>
     ${out.map(([c,reasons])=>`<p class="line"><b>${esc(c.id)}</b> · ${ids(reasons)} · ${exclMetrics(c)}</p>`).join("")}</details>
     <details class="line"><summary>Scoring assumptions and fixed ranges</summary><p>${esc(trade.method)}</p><p>Scores are capped at 0 and 100. Weights are normalized. Physical compatibility and unmodeled qualities still require engineering review.</p>
     ${Object.entries(tcriteria).map(([k,d])=>`<p>${esc(d.label||k)} (${d.direction==="max"?"higher is better":"lower is better"}) · ${d.bounds.map(bfmt).join(" to ")}${d.unit?" "+esc(d.unit):""}</p>`).join("")}
-    </details></section>${first?decisionForm(ranked):""}`;
+    </details></section>${renderParetoSection(ranked,leadIds)}${renderSweepsSection()}${first?decisionForm(ranked):""}`;
 }
 document.addEventListener("input",({target:t})=>{
     if(t.dataset.weight){tprefs.weights[t.dataset.weight]=+t.value;$("#wt-"+t.dataset.weight).textContent=t.value}
@@ -890,12 +972,19 @@ document.addEventListener("input",({target:t})=>{
     else if(t.id==="tcap")tprefs.cost_cap=t.value===""?null:+t.value;
     else if(t.dataset.ceiling){tprefs.ceilings=tprefs.ceilings||{};tprefs.ceilings[t.dataset.ceiling]=t.value===""?null:+t.value;}
     else if(t.dataset.floor){tprefs.floors=tprefs.floors||{};tprefs.floors[t.dataset.floor]=t.value===""?null:+t.value;}
+    else if(t.dataset.paretoAxis==="x"){tparetoX=t.value;$("#tradeResult").innerHTML=tradeResult();return}
+    else if(t.dataset.paretoAxis==="y"){tparetoY=t.value;$("#tradeResult").innerHTML=tradeResult();return}
     else return;
     const valid=[...document.querySelectorAll("#tcap,[data-ceiling],[data-floor]")].every(n=>n.validity.valid);
     $("#tradeDownload").disabled=!valid||!Object.values(tprefs.weights).some(Boolean);
     $("#tradeResult").innerHTML=valid?tradeResult():"<section>Enter valid constraint limits.</section>";
 });
 document.addEventListener("click",({target:t})=>{
+    if(t.dataset.tsort){
+        if(tsortKey===t.dataset.tsort)tsortDir=tsortDir==="asc"?"desc":"asc";
+        else{tsortKey=t.dataset.tsort;tsortDir=t.dataset.tsort==="score"?"desc":"asc";}
+        $("#tradeResult").innerHTML=tradeResult();return;
+    }
     if(t.dataset.priority){
         choiceId="";decisionReason="";tprofile=t.dataset.priority;tprefs=structuredClone(trade.inputs.profiles[tprofile]);render();
         $('[data-priority][aria-pressed=true]').focus({preventScroll:true});

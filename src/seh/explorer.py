@@ -361,13 +361,13 @@ def snapshot(root, args):
         data["budgets"] = evaluate(study_spec, budget_family)
     elif enforce_budget:
         raise InspectionError("--require-within-budget requires --budgets")
+    trade_spec_obj = None
     if getattr(args,"trade_offs",None):
-        from .trades import evaluate as trade
         if "budgets" not in data:
             raise InspectionError("--trade-offs requires --budgets")
         options = inside(root,args.trade_offs)
         inputs[options] = options.read_bytes()
-        data["trade"] = trade(json.loads(inputs[options]), budget_family, data["budgets"])
+        trade_spec_obj = json.loads(inputs[options])
     mapping_arg = getattr(args, "mapping", None)
     impact_elem_arg = getattr(args, "impact_element", None)
     if getattr(args, "resources", None):
@@ -527,6 +527,16 @@ def snapshot(root, args):
             "impact": impact_eval,
         }
         data["federation_digest"] = bundle.federation_digest
+    if trade_spec_obj is not None:
+        from .trades import evaluate as trade
+
+        fed_budget_eval = (data.get("federation") or {}).get("budget_evaluation")
+        data["trade"] = trade(
+            trade_spec_obj,
+            budget_family,
+            data["budgets"],
+            federated_report=fed_budget_eval,
+        )
     # Compute explicit overall engineering_assessment distinct from HTML rendering (R3!)
     cd_obj = data.get("codesign")
     fed_obj = data.get("federation")
@@ -604,7 +614,10 @@ def generate(root, args):
         if "deployment" in data:
             write_json(stage/"deployment-report.json",data["deployment"])
         if "trade" in data:
+            from .trades import format_markdown as format_trade_md
+
             write_json(stage/"trade-report.json",data["trade"])
+            (stage/"trade-report.md").write_text(format_trade_md(data["trade"]), encoding="utf-8")
         if "diff" in data:
             write_json(stage/"semantic-diff.json", data["diff"])
         if "variants" in data or "budgets" in data:

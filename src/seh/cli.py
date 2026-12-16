@@ -285,6 +285,18 @@ def main(argv=None) -> int:
     lint_cmd.add_argument("--output", type=Path)
     lint_cmd.add_argument("--project-root", type=Path)
     lint_cmd.add_argument("--json", action="store_true")
+    vt_cmd = commands.add_parser("variant-trade", help="Run constraint-aware variant trade study with Pareto analysis and deterministic sensitivity sweeps")
+    vt_cmd.add_argument("--budgets", type=Path, required=True, help="Parametric budget study JSON (v1 or v2)")
+    vt_cmd.add_argument("--trade-offs", type=Path, required=True, help="Variant trade-off options JSON (v1 or v2)")
+    vt_cmd.add_argument("--variants", type=Path, help="Product family manifest JSON (required for v1, optional for standalone v2)")
+    vt_cmd.add_argument("--records", type=Path, help="Evidence records JSON (required with --variants)")
+    vt_cmd.add_argument("--resources", type=Path, help="Optional Capella PA resource study JSON for federated scoping")
+    vt_cmd.add_argument("--mapping", type=Path, help="Optional cross-boundary SysML v2 -> Capella mapping JSON")
+    vt_cmd.add_argument("--sweeps", type=Path, help="Optional JSON file containing sensitivity sweep definitions")
+    vt_cmd.add_argument("--workcopy")
+    vt_cmd.add_argument("--output", type=Path, help="Optional output directory for trade-report.json and trade-report.md")
+    vt_cmd.add_argument("--project-root", type=Path)
+    vt_cmd.add_argument("--json", action="store_true")
     cd_cmd = commands.add_parser("codesign", help="Run graph-bound HW/SW co-design rollups (node load, link bandwidth, latency chains)")
     cd_cmd.add_argument("--study", type=Path, required=True, help="Resource study JSON bound to Capella PA UUIDs")
     cd_cmd.add_argument("--mapping", type=Path, help="Optional cross-boundary SysML v2 -> Capella budget mapping JSON")
@@ -494,6 +506,65 @@ def main(argv=None) -> int:
             else:
                 print(rendered)
             return 1 if report.get("passed") is False else 0
+        elif args.command == "variant-trade":
+            from . import budgets as budgets_mod
+            from . import federation_budgets as fed_budgets_mod
+            from . import guided as guided_mod
+            from . import trades as trades_mod
+            from . import variants as variants_mod
+            from .inspection import inside
+
+            budget_spec = json.loads(inside(root, str(args.budgets)).read_text(encoding="utf-8-sig"))
+            trade_spec = json.loads(inside(root, str(args.trade_offs)).read_text(encoding="utf-8-sig"))
+            extra_sweeps = (
+                json.loads(inside(root, str(args.sweeps)).read_text(encoding="utf-8-sig"))
+                if args.sweeps
+                else None
+            )
+            if isinstance(extra_sweeps, dict):
+                extra_sweeps = extra_sweeps.get("sweeps")
+            if args.variants:
+                from . import architecture as arch_mod
+                from . import verification as ver_mod
+
+                records = guided_mod.read_records(root, args.records, args.workcopy)
+                ctx = evidence.model_context(root, args.workcopy)
+                arch_data = arch_mod.build(ctx, records)
+                arch_data["verification"] = ver_mod.matrix(records, [])
+                var_spec = json.loads(inside(root, str(args.variants)).read_text(encoding="utf-8-sig"))
+                family = variants_mod.compile_family(var_spec, arch_data)
+            else:
+                ctx = evidence.model_context(root, args.workcopy)
+                ev_dig = evidence.digest(guided_mod.read_records(root, args.records, args.workcopy)) if args.records else "standalone"
+                family = budgets_mod.standalone_family(budget_spec, ctx["base_digest"], ev_dig)
+            budget_report = budgets_mod.evaluate(budget_spec, family)
+            fed_report = None
+            if args.mapping:
+                if not args.resources:
+                    raise ValueError("--mapping requires --resources")
+                fed_report = fed_budgets_mod.evaluate_federated_project(
+                    root,
+                    args.resources,
+                    args.mapping,
+                    workcopy=args.workcopy,
+                    records_path=args.records,
+                    budget_path=args.budgets,
+                    variants_path=args.variants,
+                )
+            report = trades_mod.evaluate(
+                trade_spec,
+                family,
+                budget_report,
+                federated_report=fed_report,
+                sweeps=extra_sweeps,
+            )
+            if args.output:
+                out_dir = inside(root, str(args.output))
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / "trade-report.json").write_text(
+                    json.dumps(report, indent=2, ensure_ascii=True, sort_keys=True) + "\n", encoding="utf-8"
+                )
+                (out_dir / "trade-report.md").write_text(trades_mod.format_markdown(report), encoding="utf-8")
         elif args.command == "codesign":
             from . import codesign, federation_budgets
             from .inspection import inside

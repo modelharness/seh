@@ -15,6 +15,7 @@ from .inspection import InspectionError
 # Legacy v1 constants kept for backward compatibility with existing callers/tests.
 METRICS: tuple[str, ...] = ("compute_mmac_s", "ram_kib", "latency_ms", "power_mw", "runtime_h")
 FIELDS: set[str] = {"compute_mmac_s", "scratch_kib", "latency_ms", "power_mw", "share_pct"}
+WEIGHT_TOTAL_ABS_TOL: float = 1e-8
 
 HEARING_AID_V1_MODEL: dict[str, Any] = {
     "name": "hearing_aid_v1",
@@ -247,9 +248,19 @@ def _evaluate_product_parametric(
             numeric(val, positive=bool(fdef.get("positive", False)))
 
     if weight_field is not None:
+        for mode in modes:
+            w = mode[weight_field]
+            require(0 <= w <= weight_total, f"mode weight ({weight_field}) out of range [0, {weight_total:g}]")
+        active_modes = [m for m in modes if m[weight_field] > 0]
+        require(bool(active_modes), f"at least one active mode with positive {weight_field} is required")
         require(
-            math.isclose(math.fsum(m[weight_field] for m in modes), weight_total, abs_tol=1e-8, rel_tol=0),
-            f"mode weights ({weight_field}) must total {weight_total:g}",
+            math.isclose(
+                math.fsum(m[weight_field] for m in modes),
+                weight_total,
+                abs_tol=WEIGHT_TOTAL_ABS_TOL,
+                rel_tol=0,
+            ),
+            f"mode weights ({weight_field}) must total {weight_total:g} (within {WEIGHT_TOTAL_ABS_TOL:g})",
         )
 
     weighted_means: dict[str, float | None] = {}
@@ -459,6 +470,7 @@ def evaluate(spec: dict[str, Any], family: dict[str, Any]) -> dict[str, Any]:
         "products": results,
         "verification": "not_run",
         "within_limits": all(p["status"] == "within" for p in results.values()),
+        "weight_total_abs_tol": WEIGHT_TOTAL_ABS_TOL,
     }
     if model is not None:
         report["model"] = model
