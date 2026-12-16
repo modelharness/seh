@@ -814,9 +814,29 @@ document.addEventListener("submit",event=>{
     a.download="decision-draft.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
     $("#decisionStatus").textContent="Draft exported for proposal planning.";
 });
+function critRange(k){
+    const vals=trade.candidates.map(c=>Number(c.values[k])).filter(Number.isFinite);
+    if(!vals.length)return null;
+    return {min:Math.min(...vals),max:Math.max(...vals)};
+}
+function critFullLabel(k){
+    const d=tcriteria[k]||{};
+    const base=d.label||k;
+    return d.unit&&!base.includes(d.unit)?`${base} (${d.unit})`:base;
+}
+function syncWeightOutputs(){
+    const total=Object.values(tprefs.weights).reduce((s,v)=>s+Number(v||0),0);
+    for(const k of Object.keys(tfields)){
+        const el=$("#wt-"+k);
+        if(!el)continue;
+        const w=Number(tprefs.weights[k]||0);
+        el.textContent=total>0?`${w} (${bfmt(w*100/total)}%)`:`${w} (0%)`;
+    }
+}
 function tradeView(){
     const spec=trade.inputs;
     const reqs=getReqProviders(tprefs);
+    const totalW=Object.values(tprefs.weights).reduce((s,v)=>s+Number(v||0),0);
     let mixNote="Uses the configured mode mix for each product.";
     if(!isV2Trade&&spec.enhanced_pct!=null){
         mixNote=`${esc(spec.enhanced_pct)}% default enhancement · ${bfmt(100-spec.enhanced_pct)}% Everyday for every product.`;
@@ -825,18 +845,28 @@ function tradeView(){
     }
     let constraintControls="";
     if(!isV2Trade){
-        constraintControls=`<label>Cost ceiling <input type="number" id="tcap" min="0" max="10000000000" step="any" value="${tprefs.cost_cap??''}" placeholder="No ceiling"></label>`;
+        const r=critRange("cost");
+        const ph=r?`${bfmt(r.min)}–${bfmt(r.max)}`:"No ceiling";
+        constraintControls=`<label>Cost ceiling <input type="number" id="tcap" min="0" max="10000000000" step="any" value="${tprefs.cost_cap??''}" placeholder="${esc(ph)}" title="Candidate range: ${esc(ph)}"></label>`;
     }else{
         const ceilKeys=[...new Set([...Object.keys(tprefs.ceilings||{}),...Object.entries(tcriteria).filter(([,d])=>d.direction==="min").map(([k])=>k)])];
         const floorKeys=[...new Set([...Object.keys(tprefs.floors||{}),...Object.entries(tcriteria).filter(([,d])=>d.direction==="max").map(([k])=>k)])];
-        constraintControls=ceilKeys.map(k=>`<label>Max ${esc(tfields[k])} <input type="number" data-ceiling="${esc(k)}" min="0" max="10000000000" step="any" value="${tprefs.ceilings?.[k]??''}" placeholder="No ceiling"></label>`).join("")
-            +floorKeys.map(k=>`<label>Min ${esc(tfields[k])} <input type="number" data-floor="${esc(k)}" min="0" max="10000000000" step="any" value="${tprefs.floors?.[k]??''}" placeholder="No floor"></label>`).join("");
+        const makeBound=(k,attr,prefix)=>{
+            const r=critRange(k);
+            const rng=r?(r.min===r.max?bfmt(r.min):`${bfmt(r.min)}–${bfmt(r.max)}`):"";
+            const ph=rng?`${rng} (none)`:(attr==="ceiling"?"No ceiling":"No floor");
+            const val=attr==="ceiling"?(tprefs.ceilings?.[k]??""):(tprefs.floors?.[k]??"");
+            return `<label>${prefix} ${esc(critFullLabel(k))} <input type="number" data-${attr}="${esc(k)}" min="0" max="10000000000" step="any" value="${val}" placeholder="${esc(ph)}" title="${rng?`Candidate values: ${esc(rng)}`:`Optional ${attr}`}"></label>`;
+        };
+        constraintControls=ceilKeys.map(k=>makeBound(k,"ceiling","Max")).join("")
+            +floorKeys.map(k=>makeBound(k,"floor","Min")).join("");
     }
     return `<section><div class="row spread"><h2>Design trade study</h2>${tag(isV2Trade?"Draft · parametric v2":"Draft · synthetic inputs",true)}</div>
     <p class="sub">${esc(spec.basis)}</p>
-    <div class="row">${Object.keys(spec.profiles).map(k=>`<button data-priority="${esc(k)}" aria-pressed="${k===tprofile}">${esc(k)}</button>`).join("")}</div>
+    <div class="row">${Object.keys(spec.profiles).map(k=>`<button data-priority="${esc(k)}" aria-pressed="${k===tprofile}">${esc(k)}</button>`).join("")}<button type="button" id="tradeReset" class="mini">Reset profile</button></div>
     <p class="sub">${mixNote} The comparison uses the saved budget inputs. Local edits on the Budgets page are separate.</p>
-    <div class="tweights">${Object.entries(tfields).map(([k,title])=>`<label>${esc(title)} <output id="wt-${esc(k)}">${tprefs.weights[k]}</output><input type="range" min="0" max="100" step="1" value="${tprefs.weights[k]}" data-weight="${esc(k)}"></label>`).join("")}</div>
+    <p class="sub"><b>Scoring weights</b> (relative priority, normalized to 100%) — sliders re-weight candidate scores; use <b>Max / Min</b> limits below to exclude designs.</p>
+    <div class="tweights">${Object.entries(tfields).map(([k,title])=>{const w=Number(tprefs.weights[k]||0);const pct=totalW>0?bfmt(w*100/totalW):0;return `<label>${esc(title)} <output id="wt-${esc(k)}">${w} (${pct}%)</output><input type="range" min="0" max="100" step="1" value="${w}" data-weight="${esc(k)}"></label>`;}).join("")}</div>
     <div class="row">${Object.keys(family?.providers||{}).length?`<b>Require</b>${Object.keys(family.providers).map(k=>`<label><input type="checkbox" data-required="${esc(k)}" ${reqs.includes(k)?"checked":""}> ${esc(k)}</label>`).join("")}`:""}
     ${constraintControls}
     <button id="tradeDownload">Download preferences</button></div></section>
@@ -862,6 +892,42 @@ function computeParetoJS(rankedRows,critKeys){
     }
     return {frontier,dominated};
 }
+function paretoAxisScale(vals,targetTicks=5){
+    const rawMin=Math.min(...vals),rawMax=Math.max(...vals);
+    let lo,hi;
+    if(Math.abs(rawMax-rawMin)<1e-12){
+        const pad=Math.max(Math.abs(rawMin)*0.1,1);
+        lo=rawMin>=0?Math.max(0,rawMin-pad):rawMin-pad;
+        hi=rawMax+pad;
+    }else{
+        const span=rawMax-rawMin;
+        lo=rawMin-span*0.1;
+        if(rawMin>=0&&lo<0)lo=0;
+        hi=rawMax+span*0.1;
+    }
+    const rawStep=(hi-lo)/Math.max(targetTicks-1,1);
+    const mag=Math.pow(10,Math.floor(Math.log10(rawStep||1)));
+    const norm=rawStep/mag;
+    const step=(norm<=1?1:norm<=2?2:norm<=2.5?2.5:norm<=5?5:10)*mag;
+    let niceLo=Math.floor(lo/step)*step;
+    if(rawMin>=0&&niceLo<0)niceLo=0;
+    const niceHi=Math.ceil(hi/step)*step;
+    const ticks=[];
+    const count=Math.min(12,Math.round((niceHi-niceLo)/step)+1);
+    for(let i=0;i<count;i++){
+        const v=Number((niceLo+i*step).toFixed(6));
+        if(v<=niceHi+step*1e-4)ticks.push(v);
+    }
+    return {lo:niceLo,hi:niceHi===niceLo?niceLo+1:niceHi,ticks};
+}
+function shortCandLabel(id){
+    const parts=String(id).split(" / ");
+    if(parts.length<=1)return id;
+    const abbr=s=>s.replace(/\bLarger cell\b/i,"Lg").replace(/\bBase cell\b/i,"Std")
+        .replace(/\bExtra RAM\b/i,"+RAM").replace(/\bBase RAM\b/i,"StdRAM")
+        .replace(/\bLarger\b/g,"Lg").replace(/\bExtra\b/g,"+").replace(/\bBase\b/g,"Std");
+    return `${parts[0]} (${parts.slice(1).map(abbr).join("/")})`;
+}
 function renderParetoSection(rankedRows,leadIds){
     const critKeys=Object.keys(tfields);
     if(!rankedRows.length||critKeys.length<2)return "";
@@ -871,36 +937,119 @@ function renderParetoSection(rankedRows,leadIds){
     const frontIds=new Set(pf.frontier.map(r=>r.c.id));
     const xs=rankedRows.map(r=>Number(r.c.values[xk])).filter(Number.isFinite);
     const ys=rankedRows.map(r=>Number(r.c.values[yk])).filter(Number.isFinite);
-    const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
-    const padX=(maxX-minX)||1,padY=(maxY-minY)||1;
-    const W=520,H=220,ML=52,MR=18,MT=16,MB=34,pw=W-ML-MR,ph=H-MT-MB;
-    const sx=v=>ML+((v-minX)/padX)*pw;
-    const sy=v=>MT+ph-((v-minY)/padY)*ph;
-    const pts=rankedRows.map(r=>{
+    if(!xs.length||!ys.length)return "";
+    const xScale=paretoAxisScale(xs,5),yScale=paretoAxisScale(ys,5);
+    const W=660,H=320,ML=68,MR=26,MT=26,MB=50,pw=W-ML-MR,ph=H-MT-MB;
+    const sx=v=>ML+((v-xScale.lo)/(xScale.hi-xScale.lo))*pw;
+    const sy=v=>MT+ph-((v-yScale.lo)/(yScale.hi-yScale.lo))*ph;
+    const xTicksSvg=xScale.ticks.map(v=>{
+        const x=sx(v).toFixed(1);
+        return `<line x1="${x}" y1="${MT}" x2="${x}" y2="${MT+ph}" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3"/>
+        <line x1="${x}" y1="${MT+ph}" x2="${x}" y2="${MT+ph+5}" stroke="currentColor" stroke-opacity="0.5"/>
+        <text class="pareto-tick-x" x="${x}" y="${MT+ph+18}" text-anchor="middle" font-size="10.5" fill="currentColor">${esc(bfmt(v))}</text>`;
+    }).join("");
+    const yTicksSvg=yScale.ticks.map(v=>{
+        const y=sy(v).toFixed(1);
+        return `<line x1="${ML}" y1="${y}" x2="${ML+pw}" y2="${y}" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3"/>
+        <line x1="${ML-5}" y1="${y}" x2="${ML}" y2="${y}" stroke="currentColor" stroke-opacity="0.5"/>
+        <text class="pareto-tick-y" x="${ML-8}" y="${(Number(y)+3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="currentColor">${esc(bfmt(v))}</text>`;
+    }).join("");
+    // Optional active ceiling/floor guide lines when visible inside axis range
+    const guides=[];
+    const xCap=!isV2Trade?(xk==="cost"?tprefs.cost_cap:null):(tprefs.ceilings?.[xk]??null);
+    const xFlr=isV2Trade?(tprefs.floors?.[xk]??null):null;
+    const yCap=!isV2Trade?(yk==="cost"?tprefs.cost_cap:null):(tprefs.ceilings?.[yk]??null);
+    const yFlr=isV2Trade?(tprefs.floors?.[yk]??null):null;
+    if(xCap!=null&&xCap>=xScale.lo&&xCap<=xScale.hi){
+        const gx=sx(xCap).toFixed(1);
+        guides.push(`<line x1="${gx}" y1="${MT}" x2="${gx}" y2="${MT+ph}" stroke="#b86e00" stroke-width="1.4" stroke-dasharray="5 3"/><text x="${gx}" y="${MT-6}" text-anchor="middle" font-size="9.5" fill="#8c4d00">max ${esc(bfmt(xCap))}</text>`);
+    }
+    if(xFlr!=null&&xFlr>=xScale.lo&&xFlr<=xScale.hi){
+        const gx=sx(xFlr).toFixed(1);
+        guides.push(`<line x1="${gx}" y1="${MT}" x2="${gx}" y2="${MT+ph}" stroke="#b86e00" stroke-width="1.4" stroke-dasharray="5 3"/><text x="${gx}" y="${MT-6}" text-anchor="middle" font-size="9.5" fill="#8c4d00">min ${esc(bfmt(xFlr))}</text>`);
+    }
+    if(yCap!=null&&yCap>=yScale.lo&&yCap<=yScale.hi){
+        const gy=sy(yCap).toFixed(1);
+        guides.push(`<line x1="${ML}" y1="${gy}" x2="${ML+pw}" y2="${gy}" stroke="#b86e00" stroke-width="1.4" stroke-dasharray="5 3"/><text x="${ML+pw-4}" y="${(Number(gy)-4).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#8c4d00">max ${esc(bfmt(yCap))}</text>`);
+    }
+    if(yFlr!=null&&yFlr>=yScale.lo&&yFlr<=yScale.hi){
+        const gy=sy(yFlr).toFixed(1);
+        guides.push(`<line x1="${ML}" y1="${gy}" x2="${ML+pw}" y2="${gy}" stroke="#b86e00" stroke-width="1.4" stroke-dasharray="5 3"/><text x="${ML+pw-4}" y="${(Number(gy)-4).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#8c4d00">min ${esc(bfmt(yFlr))}</text>`);
+    }
+    // 2D Pareto polyline across current (xk, yk) projection
+    const pf2d=computeParetoJS(rankedRows,[xk,yk]).frontier
+        .map(r=>({x:sx(Number(r.c.values[xk])),y:sy(Number(r.c.values[yk]))}))
+        .sort((a,b)=>a.x-b.x||a.y-b.y);
+    const frontLine=pf2d.length>=2?`<polyline fill="none" stroke="#12b76a" stroke-width="1.5" stroke-dasharray="4 3" stroke-opacity="0.7" points="${pf2d.map(p=>`${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}"/>`:"";
+    // Group overlapping points so identical (x, y) projections fan cleanly, then place labels without box overlap
+    const placed=rankedRows.map(r=>{
         const vx=Number(r.c.values[xk]),vy=Number(r.c.values[yk]);
-        if(!Number.isFinite(vx)||!Number.isFinite(vy))return "";
-        const isFront=frontIds.has(r.c.id),isLead=leadIds.has(r.c.id);
+        return Number.isFinite(vx)&&Number.isFinite(vy)?{r,vx,vy,px:sx(vx),py:sy(vy),isFront:frontIds.has(r.c.id),isLead:leadIds.has(r.c.id)}:null;
+    }).filter(Boolean);
+    const buckets=new Map();
+    for(const p of placed){
+        const bk=`${Math.round(p.px/5)}_${Math.round(p.py/5)}`;
+        if(!buckets.has(bk))buckets.set(bk,[]);
+        buckets.get(bk).push(p);
+    }
+    const items=[...buckets.values()].flatMap(group=>group.map((p,idx)=>{
+        const dx=(idx-(group.length-1)/2)*6;
+        return {...p,cx:Math.min(ML+pw-6,Math.max(ML+6,p.px+dx)),cy:p.py,label:shortCandLabel(p.r.c.id)};
+    }));
+    // Prioritize winner and Pareto frontier labels first
+    items.sort((a,b)=>Number(b.isLead)-Number(a.isLead)||Number(b.isFront)-Number(a.isFront)||a.cx-b.cx);
+    const usedBoxes=[];
+    const overlaps=(a,b)=>!(a.x2<b.x1||a.x1>b.x2||a.y2<b.y1||a.y1>b.y2);
+    const inBounds=b=>b.x1>=ML+2&&b.x2<=ML+pw-2&&b.y1>=MT+2&&b.y2<=MT+ph-2;
+    const pts=items.map(it=>{
+        const {r,vx,vy,cx,cy,isFront,isLead,label}=it;
         const fill=isLead?"#155eef":(isFront?"#12b76a":"#98a2b3");
-        const rad=isLead?7:(isFront?5.5:4.5);
-        return `<g><circle cx="${sx(vx).toFixed(1)}" cy="${sy(vy).toFixed(1)}" r="${rad}" fill="${fill}" stroke="#101828" stroke-width="${isLead?1.8:1}"><title>${esc(r.c.id)}: ${esc(tfields[xk])}=${bfmt(vx)}, ${esc(tfields[yk])}=${bfmt(vy)} (${isFront?"Pareto frontier":"Dominated"})</title></circle><text x="${(sx(vx)+8).toFixed(1)}" y="${(sy(vy)+4).toFixed(1)}" font-size="10" fill="currentColor">${esc(r.c.id.split(" / ").slice(0,2).join(" / "))}</text></g>`;
+        const rad=isLead?6.5:(isFront?5.5:4.5);
+        const lw=label.length*5.4+6,lh=13;
+        const nearRight=cx>ML+pw*0.62;
+        const cands=nearRight?[
+            {tx:cx-9,ty:cy-6,a:"end"},{tx:cx-9,ty:cy+14,a:"end"},
+            {tx:cx,ty:cy-13,a:"middle"},{tx:cx,ty:cy+20,a:"middle"},
+            {tx:cx-9,ty:cy-22,a:"end"},{tx:cx-9,ty:cy+29,a:"end"},
+            {tx:cx+9,ty:cy-6,a:"start"},{tx:cx+9,ty:cy+14,a:"start"},
+        ]:[
+            {tx:cx+9,ty:cy-6,a:"start"},{tx:cx+9,ty:cy+14,a:"start"},
+            {tx:cx,ty:cy-13,a:"middle"},{tx:cx,ty:cy+20,a:"middle"},
+            {tx:cx-9,ty:cy-6,a:"end"},{tx:cx-9,ty:cy+14,a:"end"},
+            {tx:cx+9,ty:cy-22,a:"start"},{tx:cx+9,ty:cy+29,a:"start"},
+            {tx:cx,ty:cy-28,a:"middle"},{tx:cx,ty:cy+34,a:"middle"},
+        ];
+        const makeBox=c=>{
+            const x1=c.a==="end"?c.tx-lw:c.a==="middle"?c.tx-lw/2:c.tx;
+            return {x1,x2:x1+lw,y1:c.ty-lh+2,y2:c.ty+2};
+        };
+        let chosen=cands[0],chosenBox=makeBox(cands[0]);
+        for(const c of cands){
+            const b=makeBox(c);
+            if(inBounds(b)&&!usedBoxes.some(u=>overlaps(b,u))){chosen=c;chosenBox=b;break;}
+        }
+        usedBoxes.push(chosenBox);
+        const dist=Math.hypot(chosen.tx-cx,chosen.ty-cy);
+        const leader=dist>18?`<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${chosen.tx.toFixed(1)}" y2="${(chosen.ty-3).toFixed(1)}" stroke="currentColor" stroke-opacity="0.28" stroke-width="0.9"/>`:"";
+        return `<g>${leader}<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rad}" fill="${fill}" stroke="#101828" stroke-width="${isLead?1.8:1}"><title>${esc(r.c.id)}: ${esc(critFullLabel(xk))}=${bfmt(vx)}, ${esc(critFullLabel(yk))}=${bfmt(vy)} (${isLead?"Weighted winner · ":""}${isFront?"Pareto frontier":"Dominated"})</title></circle><text x="${chosen.tx.toFixed(1)}" y="${chosen.ty.toFixed(1)}" text-anchor="${chosen.a}" font-size="9.5" fill="currentColor">${esc(label)}</text></g>`;
     }).join("");
     const xDir=tcriteria[xk]?.direction==="max"?"higher is better":"lower is better";
     const yDir=tcriteria[yk]?.direction==="max"?"higher is better":"lower is better";
-    const svg=`<svg role="img" aria-label="Pareto frontier plot of eligible candidates (${esc(tfields[xk])} vs ${esc(tfields[yk])})" viewBox="0 0 ${W} ${H}" style="width:100%;max-width:560px;height:auto;border:1px solid var(--line);border-radius:8px;background:var(--bg)">
-      <line x1="${ML}" y1="${MT+ph}" x2="${ML+pw}" y2="${MT+ph}" stroke="currentColor" stroke-opacity="0.35"/>
-      <line x1="${ML}" y1="${MT}" x2="${ML}" y2="${MT+ph}" stroke="currentColor" stroke-opacity="0.35"/>
-      <text x="${ML+pw/2}" y="${H-8}" text-anchor="middle" font-size="11" fill="currentColor">${esc(tfields[xk])} (${xDir})</text>
-      <text x="14" y="${MT+ph/2}" text-anchor="middle" font-size="11" fill="currentColor" transform="rotate(-90 14 ${MT+ph/2})">${esc(tfields[yk])} (${yDir})</text>
+    const svg=`<svg role="img" aria-label="Pareto frontier plot of eligible candidates (${esc(critFullLabel(xk))} vs ${esc(critFullLabel(yk))})" viewBox="0 0 ${W} ${H}" style="width:100%;max-width:720px;height:auto;border:1px solid var(--line);border-radius:8px;background:var(--bg)">
+      ${xTicksSvg}${yTicksSvg}${guides.join("")}${frontLine}
+      <line x1="${ML}" y1="${MT+ph}" x2="${ML+pw}" y2="${MT+ph}" stroke="currentColor" stroke-opacity="0.5"/>
+      <line x1="${ML}" y1="${MT}" x2="${ML}" y2="${MT+ph}" stroke="currentColor" stroke-opacity="0.5"/>
+      <text x="${ML+pw/2}" y="${H-10}" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">${esc(critFullLabel(xk))} (${xDir})</text>
+      <text x="15" y="${MT+ph/2}" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor" transform="rotate(-90 15 ${MT+ph/2})">${esc(critFullLabel(yk))} (${yDir})</text>
       ${pts}</svg>`;
-    const domMap=Object.fromEntries(pf.dominated.map(d=>[d.r.c.id,d.by]));
     const rowsHtml=[...pf.frontier.map(r=>({r,st:"Pareto frontier",by:""})),...pf.dominated.map(d=>({r:d.r,st:"Dominated",by:d.by.join(", ")}))]
       .map(({r,st,by})=>`<tr><th scope="row">${esc(r.c.id)}</th><td>${esc(st)}${leadIds.has(r.c.id)?" · Weighted winner":""}</td><td>${esc(by||"—")}</td>${critKeys.map(k=>`<td>${bfmt(r.c.values[k])}</td>`).join("")}</tr>`).join("");
     return `<section><h3>Pareto frontier · eligible candidates only (${pf.frontier.length} non-dominated, ${pf.dominated.length} dominated)</h3>
-      <p class="sub">Infeasible and blocked designs are excluded before Pareto evaluation. Blue = weighted winner, green = Pareto frontier, gray = dominated.</p>
-      <div class="row"><label>X axis <select data-pareto-axis="x">${critKeys.map(k=>`<option value="${esc(k)}" ${k===xk?"selected":""}>${esc(tfields[k])}</option>`).join("")}</select></label>
-      <label>Y axis <select data-pareto-axis="y">${critKeys.map(k=>`<option value="${esc(k)}" ${k===yk?"selected":""}>${esc(tfields[k])}</option>`).join("")}</select></label></div>
+      <p class="sub">Infeasible and blocked designs are excluded before Pareto evaluation. Blue = weighted winner, green = Pareto frontier, gray = dominated. Dashed green line traces the 2D frontier on the chosen axes.</p>
+      <div class="row"><label>X axis <select data-pareto-axis="x">${critKeys.map(k=>`<option value="${esc(k)}" ${k===xk?"selected":""}>${esc(critFullLabel(k))}</option>`).join("")}</select></label>
+      <label>Y axis <select data-pareto-axis="y">${critKeys.map(k=>`<option value="${esc(k)}" ${k===yk?"selected":""}>${esc(critFullLabel(k))}</option>`).join("")}</select></label></div>
       ${svg}
-      <div class="scroll"><table class="family"><thead><tr><th scope="col">Candidate</th><th scope="col">Pareto status</th><th scope="col">Dominated by</th>${critKeys.map(k=>`<th scope="col">${esc(tfields[k])} (${tcriteria[k]?.direction||"min"})</th>`).join("")}</tr></thead><tbody>${rowsHtml}</tbody></table></div></section>`;
+      <div class="scroll"><table class="family"><thead><tr><th scope="col">Candidate</th><th scope="col">Pareto status</th><th scope="col">Dominated by</th>${critKeys.map(k=>`<th scope="col">${esc(critFullLabel(k))} (${tcriteria[k]?.direction||"min"})</th>`).join("")}</tr></thead><tbody>${rowsHtml}</tbody></table></div></section>`;
 }
 function renderSweepsSection(){
     const sweeps=trade.sensitivity_sweeps||[];
@@ -922,20 +1071,25 @@ function tradeResult(){
     const badBounds=isV2Trade&&[...Object.values(tprefs.ceilings||{}),...Object.values(tprefs.floors||{})].some(v=>v!=null&&(v<0||v>1e10));
     if(!total||badCap||badBounds)return '<section role="status">Choose at least one positive weight and valid constraint limits.</section>';
     const reqs=getReqProviders(tprefs);
+    const tol=1e-12;
     const ranked=[],out=[];
+    let filterExcluded=0;
     for(const c of trade.candidates){
         const reasons=[...c.issues];
-        if(reqs.some(k=>!c.providers.includes(k)))reasons.push("missing required provider");
+        const filterReasons=[];
+        if(reqs.some(k=>!c.providers.includes(k)))filterReasons.push("missing required provider");
         if(!isV2Trade){
-            if(tprefs.cost_cap!=null&&c.values.cost!=null&&c.values.cost>tprefs.cost_cap)reasons.push("above cost ceiling");
+            if(tprefs.cost_cap!=null&&c.values.cost!=null&&c.values.cost>tprefs.cost_cap+tol)filterReasons.push("above cost ceiling");
         }else{
             for(const [k,cap] of Object.entries(tprefs.ceilings||{})){
-                if(cap!=null&&c.values[k]!=null&&c.values[k]>cap)reasons.push(`above ${k} ceiling`);
+                if(cap!=null&&c.values[k]!=null&&c.values[k]>cap+tol)filterReasons.push(`above ${k} ceiling (${bfmt(c.values[k])} > ${bfmt(cap)})`);
             }
             for(const [k,flr] of Object.entries(tprefs.floors||{})){
-                if(flr!=null&&c.values[k]!=null&&c.values[k]<flr)reasons.push(`below ${k} floor`);
+                if(flr!=null&&c.values[k]!=null&&c.values[k]<flr-tol)filterReasons.push(`below ${k} floor (${bfmt(c.values[k])} < ${bfmt(flr)})`);
             }
         }
+        if(filterReasons.length&&!reasons.length)filterExcluded++;
+        reasons.push(...filterReasons);
         if(reasons.length){out.push([c,reasons]);continue}
         const points=Object.keys(tfields).reduce((s,k)=>s+(c.scores[k]??0)*tprefs.weights[k]/total,0);
         ranked.push({c,points});
@@ -945,6 +1099,19 @@ function tradeResult(){
     const leadIds=new Set(leads.map(r=>r.c.id));
     const first=leads[0]?.c;
     const summary=leads.length?leads.map(r=>esc(r.c.id)).join(" · "):"No eligible design";
+    const activeFilters=[];
+    if(reqs.length)activeFilters.push(`Require ${reqs.join(", ")}`);
+    if(!isV2Trade&&tprefs.cost_cap!=null)activeFilters.push(`Max cost ≤ ${bfmt(tprefs.cost_cap)}`);
+    if(isV2Trade){
+        for(const [k,cap] of Object.entries(tprefs.ceilings||{})){if(cap!=null)activeFilters.push(`Max ${critFullLabel(k)} ≤ ${bfmt(cap)}`);}
+        for(const [k,flr] of Object.entries(tprefs.floors||{})){if(flr!=null)activeFilters.push(`Min ${critFullLabel(k)} ≥ ${bfmt(flr)}`);}
+    }
+    const tiedCrits=ranked.length>1?Object.keys(tfields).filter(k=>{
+        const vs=ranked.map(r=>Number(r.c.values[k])).filter(Number.isFinite);
+        return vs.length>1&&Math.max(...vs)-Math.min(...vs)<1e-12;
+    }):[];
+    const filterBanner=activeFilters.length?`<p class="line" role="status"><b>Active filters:</b> ${esc(activeFilters.join(" · "))} — ${filterExcluded>0?`${filterExcluded} additional candidate${filterExcluded===1?"":"s"} excluded by filters.`:`0 additional candidates excluded (all ${ranked.length} eligible designs already satisfy these limits).`}</p>`:"";
+    const tiedNote=tiedCrits.length?`<p class="sub">Note: All ${ranked.length} eligible candidates share identical ${esc(tiedCrits.map(critFullLabel).join(", "))}, so re-weighting ${tiedCrits.length>1?"those criteria":"that criterion"} shifts absolute points equally without changing rank order.</p>`:"";
     const sortedForTable=[...ranked].sort((a,b)=>{
         const dir=tsortDir==="asc"?1:-1;
         if(tsortKey==="score")return dir*(a.points-b.points)||a.c.id.localeCompare(b.c.id);
@@ -954,36 +1121,54 @@ function tradeResult(){
     const bars=sortedForTable.map(({c,points})=>`<tr><th scope="row">${esc(c.id)}<div class="bbar"><i style="width:${points}%"></i></div></th>
     <td><b>${bfmt(points)}</b></td>${Object.keys(tfields).map(k=>`<td>${bfmt(c.values[k])}</td>`).join("")}</tr>`).join("");
     const sortArrow=k=>tsortKey===k?(tsortDir==="asc"?" ▲":" ▼"):"";
-    const critHeaders=Object.entries(tcriteria).map(([k,d])=>`<th scope="col"><button type="button" data-tsort="${esc(k)}" style="all:unset;cursor:pointer;font-weight:inherit">${esc(d.unit?`${d.label||k} (${d.unit})`:(d.label||k))}${sortArrow(k)}</button></th>`).join("");
-    const exclMetrics=c=>Object.entries(tcriteria).slice(0,4).map(([k,d])=>`${esc(d.label||k)} ${bfmt(c.values[k])}${d.unit?" "+esc(d.unit):""}`).join(" · ");
+    const critHeaders=Object.entries(tcriteria).map(([k,d])=>`<th scope="col"><button type="button" data-tsort="${esc(k)}" style="all:unset;cursor:pointer;font-weight:inherit">${esc(critFullLabel(k))}${sortArrow(k)}</button></th>`).join("");
+    const exclMetrics=c=>Object.entries(tcriteria).slice(0,4).map(([k,d])=>`${esc(d.label||k)} ${bfmt(c.values[k])}${d.unit&&!(d.label||"").includes(d.unit)?" "+esc(d.unit):""}`).join(" · ");
     return `<section><div role="status" class="tradelead"><small>${leads.length>1?"TIED LEADERS":"RECOMMENDATION"} · ${ranked.length} OF ${trade.candidates.length} ELIGIBLE</small><h2>${summary}</h2>
     ${first?`<p>${bfmt(leads[0].points)} / 100 points · ${esc(first.default)} default · ${esc(describeInputsJS(first.inputs))}</p>`:"<p>Review the exclusions below before changing constraints.</p>"}</div>
+    ${filterBanner}${tiedNote}
     ${first?`<div class="scroll"><table class="family"><thead><tr><th scope="col">Configuration</th><th scope="col"><button type="button" data-tsort="score" style="all:unset;cursor:pointer;font-weight:inherit">Score${sortArrow("score")}</button></th>${critHeaders}</tr></thead><tbody>${bars}</tbody></table></div>
-    <h3>Score breakdown · ${esc(first.product)}</h3><div class="tweights">${Object.entries(tfields).map(([k,l])=>`<div>${esc(l)}<br><b>${bfmt((first.scores[k]??0)*tprefs.weights[k]/total)} pts</b><br><small>${bfmt(tprefs.weights[k]*100/total)}% weight</small></div>`).join("")}</div>`:""}
-    <details class="line" ${!first?"open":""}><summary>Excluded designs · ${out.length}</summary>
+    <h3>Score breakdown · ${esc(first.product)}</h3><div class="tweights">${Object.entries(tfields).map(([k,l])=>`<div>${esc(l)}<br><b>${bfmt((first.scores[k]??0)*tprefs.weights[k]/total)} pts</b><br><small>${bfmt(tprefs.weights[k]*100/total)}% weight · value ${bfmt(first.values[k])}</small></div>`).join("")}</div>`:""}
+    <details class="line" ${!first||filterExcluded>0?"open":""}><summary>Excluded designs · ${out.length}${filterExcluded>0?` (${filterExcluded} by active filters)`:""}</summary>
     ${out.map(([c,reasons])=>`<p class="line"><b>${esc(c.id)}</b> · ${ids(reasons)} · ${exclMetrics(c)}</p>`).join("")}</details>
     <details class="line"><summary>Scoring assumptions and fixed ranges</summary><p>${esc(trade.method)}</p><p>Scores are capped at 0 and 100. Weights are normalized. Physical compatibility and unmodeled qualities still require engineering review.</p>
-    ${Object.entries(tcriteria).map(([k,d])=>`<p>${esc(d.label||k)} (${d.direction==="max"?"higher is better":"lower is better"}) · ${d.bounds.map(bfmt).join(" to ")}${d.unit?" "+esc(d.unit):""}</p>`).join("")}
+    ${Object.entries(tcriteria).map(([k,d])=>`<p>${esc(critFullLabel(k))} (${d.direction==="max"?"higher is better":"lower is better"}) · ${d.bounds.map(bfmt).join(" to ")}${d.unit?" "+esc(d.unit):""}</p>`).join("")}
     </details></section>${renderParetoSection(ranked,leadIds)}${renderSweepsSection()}${first?decisionForm(ranked):""}`;
 }
-document.addEventListener("input",({target:t})=>{
-    if(t.dataset.weight){tprefs.weights[t.dataset.weight]=+t.value;$("#wt-"+t.dataset.weight).textContent=t.value}
+function handleTradeControl(t){
+    if(t.dataset.weight){tprefs.weights[t.dataset.weight]=+t.value;syncWeightOutputs();}
     else if(t.dataset.required)setReqProviders(tprefs,[...document.querySelectorAll("[data-required]:checked")].map(n=>n.dataset.required));
     else if(t.id==="tcap")tprefs.cost_cap=t.value===""?null:+t.value;
     else if(t.dataset.ceiling){tprefs.ceilings=tprefs.ceilings||{};tprefs.ceilings[t.dataset.ceiling]=t.value===""?null:+t.value;}
     else if(t.dataset.floor){tprefs.floors=tprefs.floors||{};tprefs.floors[t.dataset.floor]=t.value===""?null:+t.value;}
-    else if(t.dataset.paretoAxis==="x"){tparetoX=t.value;$("#tradeResult").innerHTML=tradeResult();return}
-    else if(t.dataset.paretoAxis==="y"){tparetoY=t.value;$("#tradeResult").innerHTML=tradeResult();return}
+    else if(t.dataset.paretoAxis==="x"){
+        if(t.value===tparetoX)return;
+        const prev=tparetoX;tparetoX=t.value;
+        if(tparetoX===tparetoY)tparetoY=prev;
+        $("#tradeResult").innerHTML=tradeResult();return;
+    }
+    else if(t.dataset.paretoAxis==="y"){
+        if(t.value===tparetoY)return;
+        const prev=tparetoY;tparetoY=t.value;
+        if(tparetoY===tparetoX)tparetoX=prev;
+        $("#tradeResult").innerHTML=tradeResult();return;
+    }
     else return;
     const valid=[...document.querySelectorAll("#tcap,[data-ceiling],[data-floor]")].every(n=>n.validity.valid);
     $("#tradeDownload").disabled=!valid||!Object.values(tprefs.weights).some(Boolean);
     $("#tradeResult").innerHTML=valid?tradeResult():"<section>Enter valid constraint limits.</section>";
+}
+document.addEventListener("input",({target:t})=>handleTradeControl(t));
+document.addEventListener("change",({target:t})=>{
+    if(t.dataset.paretoAxis||t.dataset.required||t.dataset.ceiling||t.dataset.floor||t.id==="tcap")handleTradeControl(t);
 });
 document.addEventListener("click",({target:t})=>{
     if(t.dataset.tsort){
         if(tsortKey===t.dataset.tsort)tsortDir=tsortDir==="asc"?"desc":"asc";
         else{tsortKey=t.dataset.tsort;tsortDir=t.dataset.tsort==="score"?"desc":"asc";}
         $("#tradeResult").innerHTML=tradeResult();return;
+    }
+    if(t.id==="tradeReset"){
+        choiceId="";decisionReason="";tprefs=structuredClone(trade.inputs.profiles[tprofile]);render();return;
     }
     if(t.dataset.priority){
         choiceId="";decisionReason="";tprofile=t.dataset.priority;tprefs=structuredClone(trade.inputs.profiles[tprofile]);render();

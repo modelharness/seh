@@ -618,3 +618,60 @@ def test_f3b_row_order_invariance_replay_digest_cli_and_explorer_ui(tmp_path: Pa
         assert "Pareto frontier" in dom
         assert "Pareto status" in dom
         assert "Excluded designs" in dom
+        # Verify Pareto SVG renders numeric X and Y axis tick labels
+        assert "pareto-tick-x" in dom
+        assert "pareto-tick-y" in dom
+
+        # Verify interactive latency ceiling, latency weight slider, and Pareto axis switching via real DOM events
+        probe_script = """
+<script>
+window.addEventListener("load", () => {
+  const res = {};
+  res.xTicks = [...document.querySelectorAll("#tradeResult svg text.pareto-tick-x")].map(n => n.textContent);
+  res.yTicks = [...document.querySelectorAll("#tradeResult svg text.pareto-tick-y")].map(n => n.textContent);
+  res.initialCount = document.querySelector(".tradelead small")?.textContent;
+  const latW = document.querySelector('input[data-weight="latency_ms"]');
+  latW.value = "100";
+  latW.dispatchEvent(new Event("input", {bubbles: true}));
+  res.wtLatAfter = document.querySelector("#wt-latency_ms")?.textContent;
+  res.wtCostAfter = document.querySelector("#wt-cost")?.textContent;
+  const latCap = document.querySelector('input[data-ceiling="latency_ms"]');
+  latCap.value = "7";
+  latCap.dispatchEvent(new Event("input", {bubbles: true}));
+  res.afterCap7Count = document.querySelector(".tradelead small")?.textContent;
+  res.filterBanner = [...document.querySelectorAll("#tradeResult p.line")].map(n => n.textContent).join(" | ");
+  const selX = document.querySelector('select[data-pareto-axis="x"]');
+  selX.value = "latency_ms";
+  selX.dispatchEvent(new Event("change", {bubbles: true}));
+  res.xTicksLatency = [...document.querySelectorAll("#tradeResult svg text.pareto-tick-x")].map(n => n.textContent);
+  const pre = document.createElement("pre");
+  pre.id = "TRADE_UI_PROBE";
+  pre.textContent = JSON.stringify(res);
+  document.body.appendChild(pre);
+});
+</script>
+"""
+        probe_html = tmp_path / "phase_f_probe.html"
+        probe_html.write_text(html_text.replace("</body>", probe_script + "</body>"), encoding="utf-8")
+        ud2 = tmp_path / "edge-phase-f-probe"
+        ud2.mkdir()
+        cmd2 = [browser, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={ud2}"]
+        if sys.platform.startswith("linux"):
+            cmd2.append("--no-sandbox")
+        cmd2.extend(["--dump-dom", probe_html.resolve().as_uri() + "#Trade%20study"])
+        out2 = subprocess.run(cmd2, check=False, capture_output=True, timeout=30)
+        assert out2.returncode == 0
+        m_probe = re.search(r'<pre id="TRADE_UI_PROBE">(.*?)</pre>', out2.stdout.decode("utf-8"), flags=re.DOTALL)
+        assert m_probe, "Interactive trade UI probe output missing"
+        import html as _html
+
+        ui = json.loads(_html.unescape(m_probe.group(1)))
+        assert len(ui["xTicks"]) >= 3 and all(any(ch.isdigit() for ch in t) for t in ui["xTicks"])
+        assert len(ui["yTicks"]) >= 3 and all(any(ch.isdigit() for ch in t) for t in ui["yTicks"])
+        assert "8 OF 12 ELIGIBLE" in ui["initialCount"]
+        assert "100 (" in ui["wtLatAfter"] and "%" in ui["wtLatAfter"]
+        assert "%" in ui["wtCostAfter"]
+        assert "4 OF 12 ELIGIBLE" in ui["afterCap7Count"]
+        assert "Max Latency" in ui["filterBanner"]
+        assert "4 additional candidates excluded" in ui["filterBanner"]
+        assert len(ui["xTicksLatency"]) >= 3 and any("5" in t for t in ui["xTicksLatency"])
