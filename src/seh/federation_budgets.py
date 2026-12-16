@@ -607,22 +607,24 @@ def evaluate_federated_codesign(
             display_values.append(disp_val)
             mode_demands.setdefault(mode, {}).setdefault(c_scope, {})
             mode_demands[mode][c_scope][metric] = _round6(mode_demands[mode][c_scope].get(metric, 0.0) + canon_val)
-            contrib_rows.append(
-                {
-                    "model_id": sub_mid,
-                    "element_id": sub_eid,
-                    "element_name": sub_elem.get("name", sub_eid),
-                    "field": field_name,
-                    "scope": c_scope,
-                    "raw_value": float(raw_val),
-                    "unit": str(src_unit),
-                    "converted_value": _round6(disp_val),
-                    "target_unit": target_unit,
-                    "canonical_value": _round6(canon_val),
-                    "canonical_unit": canonical_unit,
-                    "source_digest": sub_graph.model_digest,
-                }
-            )
+            sub_exprs = (sub_elem.get("attributes") or {}).get("_expressions") or {}
+            contrib_row: dict[str, Any] = {
+                "model_id": sub_mid,
+                "element_id": sub_eid,
+                "element_name": sub_elem.get("name", sub_eid),
+                "field": field_name,
+                "scope": c_scope,
+                "raw_value": float(raw_val),
+                "unit": str(src_unit),
+                "converted_value": _round6(disp_val),
+                "target_unit": target_unit,
+                "canonical_value": _round6(canon_val),
+                "canonical_unit": canonical_unit,
+                "source_digest": sub_graph.model_digest,
+            }
+            if field_name in sub_exprs:
+                contrib_row["expression"] = str(sub_exprs[field_name])
+            contrib_rows.append(contrib_row)
 
         if not mapping_ok or not canonical_values:
             indeterminate_targets.add((sys_eid, metric))
@@ -1102,8 +1104,49 @@ def evaluate_federated_codesign(
         else:
             function_sources[fn_id] = "baseline_estimate_unrefined"
 
+    # Gate 4: Collect & enforce asserted KerML/SysML v2 subsystem constraints (Phase B / FB-011)
+    subsystem_constraints: list[dict[str, Any]] = []
+    constraint_violations: list[dict[str, Any]] = []
+    for sub_mid, sub_graph in sorted(bundle.subsystem_graphs.items()):
+        for eid, elem in sorted(sub_graph.elements.items()):
+            if elem.get("category") != "constraint":
+                continue
+            attrs = elem.get("attributes") or {}
+            if attrs.get("is_definition"):
+                continue
+            c_status = attrs.get("constraint_status")
+            if not c_status:
+                continue
+            asserted = bool(attrs.get("asserted"))
+            rec: dict[str, Any] = {
+                "model_id": sub_mid,
+                "element_id": eid,
+                "name": elem.get("name", eid),
+                "asserted": asserted,
+                "status": str(c_status),
+                "expression": attrs.get("expression"),
+            }
+            if attrs.get("error"):
+                rec["error"] = str(attrs["error"])
+            subsystem_constraints.append(rec)
+            if asserted and c_status == "error":
+                indeterminate_findings.append(
+                    {
+                        "code": "FB-011",
+                        "severity": "error",
+                        "mapping_id": None,
+                        "system_element_id": None,
+                        "message": (
+                            f"KerML constraint evaluation error in '{sub_mid}:{eid}': "
+                            f"{attrs.get('error') or attrs.get('expression')}"
+                        ),
+                    }
+                )
+            elif asserted and c_status == "failed":
+                constraint_violations.append(rec)
+
     is_indeterminate = bool(indeterminate_findings) or cd_report["summary"]["chains_unknown"] > 0
-    graph_feasible = (not is_indeterminate) and bool(cd_report["passed"])
+    graph_feasible = (not is_indeterminate) and bool(cd_report["passed"]) and (not constraint_violations)
     passed = graph_feasible
     recommendation_eligible = graph_feasible and not excluded_from_recommendation
     status = "indeterminate" if is_indeterminate else ("passed" if passed else "failed")
@@ -1126,6 +1169,8 @@ def evaluate_federated_codesign(
         "quarantined_bindings": [],
         "indeterminate_findings": indeterminate_findings,
         "contributions": resolved_mappings,
+        "subsystem_constraints": subsystem_constraints,
+        "constraint_violations": constraint_violations,
         "applied_overrides": applied_override_records,
         "function_sources": function_sources,
         "mode_capacity": mode_demands,

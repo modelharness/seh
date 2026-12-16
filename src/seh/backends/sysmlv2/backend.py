@@ -162,6 +162,8 @@ class SysMLv2Backend:
             "resources": [{"path": path, "sha256": sha} for path, sha in before.items()],
             "syntax_diagnostics": [d.to_dict() for d in resolved.syntax_diagnostics],
             "semantic_diagnostics": [d.to_dict() for d in resolved.semantic_diagnostics],
+            "calc_results": list(resolved.calc_results),
+            "constraint_results": list(resolved.constraint_results),
             "checks": {
                 "baseline_hashes": "passed",
                 "inspection": "parsed_sysmlv2_cst",
@@ -216,6 +218,8 @@ class SysMLv2Backend:
                 "link_count": len(resolved.links),
                 "syntax_diagnostics": [d.to_dict() for d in resolved.syntax_diagnostics],
                 "semantic_diagnostics": [d.to_dict() for d in resolved.semantic_diagnostics],
+                "calc_results": list(resolved.calc_results),
+                "constraint_results": list(resolved.constraint_results),
             },
         }
 

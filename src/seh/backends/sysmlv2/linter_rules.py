@@ -96,6 +96,20 @@ SYSML_RULES: dict[str, SysMLRuleSpec] = {
             "Break the circular `:>` specialization or typing inheritance cycle so the type hierarchy is a DAG.",
         ),
         SysMLRuleSpec(
+            "SYS-010",
+            "error",
+            "Traceability",
+            "Asserted KerML/SysML v2 constraint violated",
+            "Adjust subsystem parameters or architecture so the asserted constraint evaluates to true.",
+        ),
+        SysMLRuleSpec(
+            "SYS-011",
+            "error",
+            "Hygiene",
+            "KerML/SysML v2 expression evaluation error",
+            "Fix the expression syntax, unresolved identifier, cycle, or incompatible SI/ISQ unit dimensions.",
+        ),
+        SysMLRuleSpec(
             "FED-001",
             "error",
             "Traceability",

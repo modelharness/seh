@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .backend import SysMLv2Backend, get_resolved_model
 from .diff import diff_graphs
+from .kerml_expr import ExprEvalError, Quantity, evaluate_expression, quantity_to_python
 from .kerml_units import (
     convert_unit,
     is_standard_library_import,
@@ -29,8 +30,10 @@ from .syson import SysONClient, compare_with_remote, pull_to_workcopy, push_work
 from .writer import SUPPORTED_ACTIONS, SYSML_NAMESPACE, apply_sysmlv2_proposal, validate_sysmlv2_proposal
 
 __all__ = [
+    "ExprEvalError",
     "KparProject",
     "ParseResult",
+    "Quantity",
     "RefOccurrence",
     "ResolvedModel",
     "SUPPORTED_ACTIONS",
@@ -49,6 +52,7 @@ __all__ = [
     "convert_unit",
     "create_kpar",
     "diff_graphs",
+    "evaluate_expression",
     "get_resolved_model",
     "is_standard_library_import",
     "is_standard_library_type",
@@ -58,6 +62,7 @@ __all__ = [
     "project_to_ir",
     "pull_to_workcopy",
     "push_workcopy",
+    "quantity_to_python",
     "read_kpar",
     "read_lsp_message",
     "resolve_files",

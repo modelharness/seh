@@ -18,6 +18,13 @@ from pathlib import Path
 from typing import Any
 
 from ...ir import ArchitectureGraph, DEFAULT_MODEL_ID
+from .kerml_expr import (
+    EvalValue,
+    ExprEvalError,
+    Quantity,
+    evaluate_expression,
+    quantity_to_python,
+)
 from .kerml_units import is_standard_library_type
 from .parser import ParseResult, Span, SyntaxDiagnostic, SysMLNode, parse_text
 
@@ -37,6 +44,7 @@ class SymbolEntry:
     has_explicit_id: bool = False
     attributes: dict[str, Any] = field(default_factory=dict)
     units: dict[str, str] = field(default_factory=dict)
+    expressions: dict[str, str] = field(default_factory=dict)
     resolved_types: list[str] = field(default_factory=list)
     resolved_specializes: list[str] = field(default_factory=list)
     resolved_redefines: list[str] = field(default_factory=list)
@@ -102,6 +110,8 @@ class ResolvedModel:
     links: list[dict[str, Any]]
     references: list[RefOccurrence] = field(default_factory=list)
     source_texts: dict[str, str] = field(default_factory=dict)
+    calc_results: list[dict[str, Any]] = field(default_factory=list)
+    constraint_results: list[dict[str, Any]] = field(default_factory=list)
 
 
 _NAMED_KINDS = frozenset(
@@ -439,7 +449,10 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
         return entry
 
     # Pass 1: Collect symbols, imports, inline attributes, and raw relationship nodes.
+    anon_counter = 0
+
     def visit(node: SysMLNode, scope: str, parent_id: str | None) -> None:
+        nonlocal anon_counter
         if node.kind == "import":
             imports_by_scope.setdefault(scope, []).append(node.name)
             return
@@ -448,6 +461,8 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             parent_sym = symbols[parent_id]
             attr_name = node.name or (node.redefines[0].rsplit("::", 1)[-1] if node.redefines else "")
             if attr_name:
+                if node.props.get("is_expression"):
+                    parent_sym.expressions[attr_name] = str(node.value)
                 parent_sym.attributes[attr_name] = node.value
                 if node.unit:
                     parent_sym.units[attr_name] = node.unit
@@ -476,20 +491,27 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             raw_links.append((scope, parent_id, node))
             return
 
-        if node.kind in _NAMED_KINDS and node.name:
-            qname = f"{scope}::{node.name}" if scope else node.name
-            entry = _register_symbol(
-                node,
-                kind=node.kind,
-                is_def=node.is_definition,
-                qname=qname,
-                parent_id=parent_id,
-                scope=scope,
-            )
-            if entry is not None:
-                for child in node.children:
-                    visit(child, qname, entry.id)
-            return
+        if node.kind in _NAMED_KINDS:
+            eff_name = node.name
+            if not eff_name and node.kind in ("constraint", "calc") and not node.is_definition:
+                anon_counter += 1
+                eff_name = f"{node.kind}#{anon_counter}"
+            if eff_name:
+                qname = f"{scope}::{eff_name}" if scope else eff_name
+                entry = _register_symbol(
+                    node,
+                    kind=node.kind,
+                    is_def=node.is_definition,
+                    qname=qname,
+                    parent_id=parent_id,
+                    scope=scope,
+                )
+                if entry is not None:
+                    if not entry.name:
+                        entry.name = eff_name
+                    for child in node.children:
+                        visit(child, qname, entry.id)
+                return
 
         for child in node.children:
             visit(child, scope, parent_id)
@@ -642,9 +664,10 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
         if color.get(uid, 0) == 0:
             _dfs_cycle(uid, [])
 
-    # Pass 2c: Compute transitive effective supertypes (cycle-safe BFS) and inherit attributes/units.
+    # Pass 2c: Compute transitive effective supertypes (cycle-safe BFS) and inherit attributes/units/expressions.
     local_attrs_by_id: dict[str, dict[str, Any]] = {uid: dict(s.attributes) for uid, s in symbols.items()}
     local_units_by_id: dict[str, dict[str, str]] = {uid: dict(s.units) for uid, s in symbols.items()}
+    local_exprs_by_id: dict[str, dict[str, str]] = {uid: dict(s.expressions) for uid, s in symbols.items()}
 
     for sym in symbols.values():
         ancestors: list[str] = []
@@ -667,17 +690,32 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
             continue
         merged_attrs: dict[str, Any] = {}
         merged_units: dict[str, str] = {}
+        merged_exprs: dict[str, str] = {}
         # Farthest ancestor -> closest parent -> local overrides/redefinitions
         for aid in reversed(sym.effective_supertypes):
-            merged_attrs.update(local_attrs_by_id.get(aid, {}))
+            a_attrs = local_attrs_by_id.get(aid, {})
+            a_exprs = local_exprs_by_id.get(aid, {})
+            merged_attrs.update(a_attrs)
             merged_units.update(local_units_by_id.get(aid, {}))
+            for ak in a_attrs:
+                if ak in a_exprs:
+                    merged_exprs[ak] = a_exprs[ak]
+                else:
+                    merged_exprs.pop(ak, None)
         own_attrs = local_attrs_by_id[sym.id]
         own_units = local_units_by_id[sym.id]
+        own_exprs = local_exprs_by_id[sym.id]
         merged_attrs.update(own_attrs)
         merged_units.update(own_units)
+        for ok in own_attrs:
+            if ok in own_exprs:
+                merged_exprs[ok] = own_exprs[ok]
+            else:
+                merged_exprs.pop(ok, None)
         sym.inherited_attributes = sorted(k for k in merged_attrs if k not in own_attrs)
         sym.attributes = merged_attrs
         sym.units = merged_units
+        sym.expressions = merged_exprs
 
     # Pass 2d: Infer port item_type, item_supertypes, direction (including inherited PortDefinitions),
     # and propagate inherited ports onto specializing/typed parts.
@@ -759,6 +797,412 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
                 )
         if inherited:
             sym.inherited_ports = inherited
+
+    # Pass 2e: Safe, deterministic KerML expression, `calc`, and `constraint` evaluation (Phase B).
+    attr_eval_cache: dict[tuple[str, str], EvalValue] = {}
+    attr_in_progress: set[tuple[str, str]] = set()
+    calc_eval_cache: dict[str, EvalValue] = {}
+    calc_in_progress: set[str] = set()
+    calc_results: list[dict[str, Any]] = []
+    constraint_results: list[dict[str, Any]] = []
+
+    def _literal_to_eval_val(raw_val: Any, unit: str | None) -> EvalValue:
+        if isinstance(raw_val, bool):
+            return raw_val
+        if isinstance(raw_val, (int, float)):
+            return Quantity(float(raw_val), unit)
+        if isinstance(raw_val, str):
+            return raw_val
+        raise ExprEvalError(f"Unsupported literal value {raw_val!r}")
+
+    def _find_body_expr(sym: SymbolEntry) -> tuple[str | None, Any, str | None, bool]:
+        """Return ``(expr_str_or_none, literal_val, unit, is_expr)`` for a calc/constraint body."""
+        candidates = [sym, *(symbols[aid] for aid in sym.effective_supertypes if aid in symbols)]
+        for cand in candidates:
+            for ch in cand.node.children:
+                if ch.kind in ("return_expr", "result_expr") and ch.value is not None:
+                    if ch.props.get("is_expression"):
+                        return str(ch.value), None, ch.unit, True
+                    return None, ch.value, ch.unit, False
+        return None, None, None, False
+
+    def _collect_param_nodes(sym: SymbolEntry) -> list[SysMLNode]:
+        """Collect ``in`` parameter declarations on a calc/constraint definition (including supertypes)."""
+        seen: set[str] = set()
+        params: list[SysMLNode] = []
+        candidates = [*(symbols[aid] for aid in reversed(sym.effective_supertypes) if aid in symbols), sym]
+        for cand in candidates:
+            for ch in cand.node.children:
+                if (
+                    ch.kind in ("param", "attribute", "feature")
+                    and ch.direction == "in"
+                    and ch.name
+                    and ch.name not in seen
+                ):
+                    seen.add(ch.name)
+                    params.append(ch)
+        return params
+
+    def _eval_attr_on_sym(target_sym: SymbolEntry, attr_name: str, depth: int) -> EvalValue:
+        key = (target_sym.id, attr_name)
+        if key in attr_eval_cache:
+            return attr_eval_cache[key]
+        if key in attr_in_progress:
+            raise ExprEvalError(f"Circular expression dependency on '{target_sym.qualified_name}.{attr_name}'")
+        if attr_name in target_sym.expressions:
+            attr_in_progress.add(key)
+            try:
+                val = _eval_expr_in_sym(target_sym.expressions[attr_name], target_sym, {}, depth + 1)
+                attr_eval_cache[key] = val
+                py_val, unit = quantity_to_python(val)
+                target_sym.attributes[attr_name] = py_val
+                if unit is not None:
+                    target_sym.units[attr_name] = unit
+                return val
+            finally:
+                attr_in_progress.discard(key)
+        if attr_name in target_sym.attributes and target_sym.attributes[attr_name] is not None:
+            val = _literal_to_eval_val(target_sym.attributes[attr_name], target_sym.units.get(attr_name))
+            attr_eval_cache[key] = val
+            return val
+        if attr_name == "result" and target_sym.kind == "calc" and not target_sym.is_definition:
+            return _eval_calc_usage(target_sym, depth + 1)
+        raise ExprEvalError(f"Attribute '{attr_name}' is not defined on '{target_sym.qualified_name}'")
+
+    def _resolve_var_in_sym(ref: str, owner_sym: SymbolEntry, local_env: dict[str, EvalValue], depth: int) -> EvalValue:
+        if ref in local_env:
+            return local_env[ref]
+        if "." not in ref and "::" not in ref:
+            # 1. Direct attribute on owner_sym
+            if ref in owner_sym.expressions or (ref in owner_sym.attributes and owner_sym.attributes[ref] is not None):
+                return _eval_attr_on_sym(owner_sym, ref, depth)
+            # 2. Direct child calc usage on owner_sym
+            child_q = f"{owner_sym.qualified_name}::{ref}"
+            if child_q in by_qname:
+                csym = symbols[by_qname[child_q]]
+                if csym.kind == "calc" and not csym.is_definition:
+                    return _eval_calc_usage(csym, depth + 1)
+            # 3. Walk enclosing lexical parent symbols (for inline constraints/calcs inside parts)
+            cur_pid = owner_sym.parent_id
+            while cur_pid and cur_pid in symbols:
+                psym = symbols[cur_pid]
+                if ref in psym.expressions or (ref in psym.attributes and psym.attributes[ref] is not None):
+                    return _eval_attr_on_sym(psym, ref, depth)
+                sib_q = f"{psym.qualified_name}::{ref}"
+                if sib_q in by_qname:
+                    ssym = symbols[by_qname[sib_q]]
+                    if ssym.kind == "calc" and not ssym.is_definition:
+                        return _eval_calc_usage(ssym, depth + 1)
+                cur_pid = psym.parent_id
+
+        # 4. Dotted feature chain: e.g. `step1.execution_time` or `host.step1.active_power`
+        if "." in ref:
+            parts = ref.split(".")
+            attr_name = parts[-1]
+            prefix = ".".join(parts[:-1])
+            # Search inside owner_sym first, then enclosing lexical scopes
+            target_uid: str | None = None
+            for search_scope in (owner_sym.qualified_name, owner_sym.scope):
+                uid_cand, _ = resolve_ref_in_scope(
+                    symbols, by_qname, by_short, imports_by_scope, prefix, search_scope
+                )
+                if uid_cand is not None:
+                    target_uid = uid_cand
+                    break
+            if target_uid is not None and target_uid in symbols:
+                return _eval_attr_on_sym(symbols[target_uid], attr_name, depth)
+
+        # 5. Qualified symbol reference (e.g. `Pkg::total_power` calc usage)
+        for search_scope in (owner_sym.qualified_name, owner_sym.scope):
+            uid_cand, _ = resolve_ref_in_scope(symbols, by_qname, by_short, imports_by_scope, ref, search_scope)
+            if uid_cand is not None and uid_cand in symbols:
+                tsym = symbols[uid_cand]
+                if tsym.kind == "calc" and not tsym.is_definition:
+                    return _eval_calc_usage(tsym, depth + 1)
+                if "value" in tsym.attributes and tsym.attributes["value"] is not None:
+                    return _eval_attr_on_sym(tsym, "value", depth)
+        raise ExprEvalError(f"Unresolved identifier '{ref}' in expression")
+
+    def _call_calc_def(
+        calc_ref: str,
+        pos_args: list[EvalValue],
+        kw_args: dict[str, EvalValue],
+        caller_sym: SymbolEntry,
+        depth: int,
+    ) -> EvalValue:
+        calc_uid: str | None = None
+        for search_scope in (caller_sym.qualified_name, caller_sym.scope):
+            uid_cand, _ = resolve_ref_in_scope(
+                symbols, by_qname, by_short, imports_by_scope, calc_ref, search_scope
+            )
+            if uid_cand is not None:
+                calc_uid = uid_cand
+                break
+        if calc_uid is None or calc_uid not in symbols:
+            raise ExprEvalError(f"Unresolved calc definition '{calc_ref}'")
+        calc_def = symbols[calc_uid]
+        if calc_def.kind not in ("calc", "function"):
+            raise ExprEvalError(f"'{calc_ref}' is a {calc_def.kind}, not a calc definition")
+
+        params = _collect_param_nodes(calc_def)
+        param_names = [p.name for p in params]
+        if len(pos_args) > len(params):
+            raise ExprEvalError(
+                f"Calc '{calc_def.qualified_name}' takes at most {len(params)} arguments, got {len(pos_args)}"
+            )
+        env: dict[str, EvalValue] = {}
+        for pnode, arg_val in zip(params, pos_args):
+            env[pnode.name] = arg_val
+        for k, v in kw_args.items():
+            if param_names and k not in param_names:
+                raise ExprEvalError(f"Unknown parameter '{k}' for calc '{calc_def.qualified_name}'")
+            if k in env:
+                raise ExprEvalError(f"Duplicate argument '{k}' for calc '{calc_def.qualified_name}'")
+            env[k] = v
+        # Fill default values for any unbound `in` params
+        for pnode in params:
+            if pnode.name not in env:
+                if pnode.value is not None:
+                    if pnode.props.get("is_expression"):
+                        env[pnode.name] = _eval_expr_in_sym(str(pnode.value), calc_def, env, depth + 1)
+                    else:
+                        env[pnode.name] = _literal_to_eval_val(pnode.value, pnode.unit)
+                else:
+                    raise ExprEvalError(
+                        f"Missing required parameter '{pnode.name}' for calc '{calc_def.qualified_name}'"
+                    )
+        # Evaluate intermediate local attributes inside calc_def
+        for ch in calc_def.node.children:
+            if ch.kind in ("attribute", "feature", "assignment") and ch.direction != "in" and ch.name and ch.value is not None:
+                if ch.props.get("is_expression"):
+                    env[ch.name] = _eval_expr_in_sym(str(ch.value), calc_def, env, depth + 1)
+                else:
+                    env[ch.name] = _literal_to_eval_val(ch.value, ch.unit)
+
+        expr_str, lit_val, lit_unit, is_expr = _find_body_expr(calc_def)
+        if is_expr and expr_str is not None:
+            return _eval_expr_in_sym(expr_str, calc_def, env, depth + 1)
+        if lit_val is not None:
+            return _literal_to_eval_val(lit_val, lit_unit)
+        raise ExprEvalError(f"Calc definition '{calc_def.qualified_name}' has no return expression")
+
+    def _eval_expr_in_sym(expr_str: str, owner_sym: SymbolEntry, local_env: dict[str, EvalValue], depth: int) -> EvalValue:
+        return evaluate_expression(
+            expr_str,
+            lambda r: _resolve_var_in_sym(r, owner_sym, local_env, depth),
+            call_calc=lambda cname, pargs, kwargs, d: _call_calc_def(cname, pargs, kwargs, owner_sym, d),
+            depth=depth,
+        )
+
+    def _gather_usage_bindings(sym: SymbolEntry, depth: int) -> dict[str, EvalValue]:
+        env: dict[str, EvalValue] = {}
+        for ch in sym.node.children:
+            if ch.kind in ("param", "attribute", "feature", "assignment") and ch.name and ch.value is not None:
+                if ch.props.get("is_expression"):
+                    env[ch.name] = _eval_expr_in_sym(str(ch.value), sym, env, depth + 1)
+                else:
+                    env[ch.name] = _literal_to_eval_val(ch.value, ch.unit)
+        return env
+
+    def _eval_calc_usage(sym: SymbolEntry, depth: int) -> EvalValue:
+        if sym.id in calc_eval_cache:
+            return calc_eval_cache[sym.id]
+        if sym.id in calc_in_progress:
+            raise ExprEvalError(f"Circular calc dependency involving '{sym.qualified_name}'")
+        calc_in_progress.add(sym.id)
+        try:
+            env = _gather_usage_bindings(sym, depth)
+            # Check if typed by a calc def
+            calc_def_sym: SymbolEntry | None = None
+            for tid in (*sym.resolved_types, *sym.effective_supertypes):
+                cand = symbols.get(tid)
+                if cand is not None and cand.kind in ("calc", "function") and cand.is_definition:
+                    calc_def_sym = cand
+                    break
+            if calc_def_sym is not None:
+                val = _call_calc_def(calc_def_sym.qualified_name, [], env, sym, depth + 1)
+            else:
+                expr_str, lit_val, lit_unit, is_expr = _find_body_expr(sym)
+                if is_expr and expr_str is not None:
+                    val = _eval_expr_in_sym(expr_str, sym, env, depth + 1)
+                elif lit_val is not None:
+                    val = _literal_to_eval_val(lit_val, lit_unit)
+                else:
+                    raise ExprEvalError(f"Calc usage '{sym.qualified_name}' has no return expression or calc def")
+            calc_eval_cache[sym.id] = val
+            return val
+        finally:
+            calc_in_progress.discard(sym.id)
+
+    # Evaluate derived attribute expressions on all symbols (usages strictly, definitions opportunistically)
+    for sym in symbols.values():
+        if not sym.expressions:
+            continue
+        for attr_name, expr_str in list(sym.expressions.items()):
+            try:
+                _eval_attr_on_sym(sym, attr_name, 0)
+            except ExprEvalError as exc:
+                # On definitions, allow unresolved template parameters without false SYS-011;
+                # still flag genuine dimensional/math errors even on definitions!
+                if sym.is_definition and "Unresolved identifier" in str(exc):
+                    continue
+                semantic_diags.append(
+                    SemanticDiagnostic(
+                        code="SYS-011",
+                        severity="error",
+                        file=sym.node.span.file,
+                        line=sym.node.span.line,
+                        col=sym.node.span.col,
+                        element_id=sym.id,
+                        message=(
+                            f"Expression evaluation failed for '{sym.qualified_name}.{attr_name}' "
+                            f"(`{expr_str}`): {exc}"
+                        ),
+                    )
+                )
+
+    # Evaluate calc usages
+    for sym in symbols.values():
+        if sym.kind == "calc" and not sym.is_definition:
+            calc_expr, _, _, _ = _find_body_expr(sym)
+            try:
+                val = _eval_calc_usage(sym, 0)
+                py_val, unit = quantity_to_python(val)
+                sym.attributes["result"] = py_val
+                if unit is not None:
+                    sym.units["result"] = unit
+                if calc_expr:
+                    sym.expressions["result"] = calc_expr
+                calc_results.append(
+                    {
+                        "id": sym.id,
+                        "qualified_name": sym.qualified_name,
+                        "name": sym.name,
+                        "value": py_val,
+                        "unit": unit,
+                        "expression": calc_expr,
+                        "status": "evaluated",
+                        "span": sym.node.span.to_dict(),
+                    }
+                )
+            except ExprEvalError as exc:
+                calc_results.append(
+                    {
+                        "id": sym.id,
+                        "qualified_name": sym.qualified_name,
+                        "name": sym.name,
+                        "value": None,
+                        "unit": None,
+                        "expression": calc_expr,
+                        "status": "error",
+                        "error": str(exc),
+                        "span": sym.node.span.to_dict(),
+                    }
+                )
+                semantic_diags.append(
+                    SemanticDiagnostic(
+                        code="SYS-011",
+                        severity="error",
+                        file=sym.node.span.file,
+                        line=sym.node.span.line,
+                        col=sym.node.span.col,
+                        element_id=sym.id,
+                        message=f"Calc '{sym.qualified_name}' evaluation error: {exc}",
+                    )
+                )
+
+    # Evaluate constraint / assert constraint / require constraint usages
+    for sym in symbols.values():
+        if sym.kind == "constraint" and not sym.is_definition:
+            asserted = ("assert" in sym.node.modifiers) or ("require" in sym.node.modifiers)
+            negated = "not" in sym.node.modifiers
+            cons_expr, lit_val, _, is_expr = _find_body_expr(sym)
+            if not is_expr and lit_val is None:
+                continue
+            try:
+                env = _gather_usage_bindings(sym, 0)
+                # Fill any default parameters from constraint def supertypes
+                for aid in sym.effective_supertypes:
+                    anc_sym = symbols.get(aid)
+                    if anc_sym and anc_sym.kind == "constraint" and anc_sym.is_definition:
+                        for pnode in _collect_param_nodes(anc_sym):
+                            if pnode.name not in env and pnode.value is not None:
+                                if pnode.props.get("is_expression"):
+                                    env[pnode.name] = _eval_expr_in_sym(str(pnode.value), anc_sym, env, 1)
+                                else:
+                                    env[pnode.name] = _literal_to_eval_val(pnode.value, pnode.unit)
+                if is_expr and cons_expr is not None:
+                    eval_res = _eval_expr_in_sym(cons_expr, sym, env, 0)
+                else:
+                    eval_res = _literal_to_eval_val(lit_val, None)
+                if not isinstance(eval_res, bool):
+                    raise ExprEvalError(
+                        f"Constraint expression must evaluate to a boolean, got {type(eval_res).__name__}"
+                    )
+                effective_ok = (not eval_res) if negated else eval_res
+                status_str = "passed" if effective_ok else "failed"
+                sym.attributes["constraint_status"] = status_str
+                sym.attributes["asserted"] = asserted
+                sym.attributes["negated"] = negated
+                if cons_expr:
+                    sym.attributes["expression"] = cons_expr
+                constraint_results.append(
+                    {
+                        "id": sym.id,
+                        "qualified_name": sym.qualified_name,
+                        "name": sym.name,
+                        "asserted": asserted,
+                        "negated": negated,
+                        "status": status_str,
+                        "expression": cons_expr,
+                        "span": sym.node.span.to_dict(),
+                    }
+                )
+                if asserted and not effective_ok:
+                    semantic_diags.append(
+                        SemanticDiagnostic(
+                            code="SYS-010",
+                            severity="error",
+                            file=sym.node.span.file,
+                            line=sym.node.span.line,
+                            col=sym.node.span.col,
+                            element_id=sym.id,
+                            message=(
+                                f"Asserted constraint '{sym.qualified_name}' violated: "
+                                f"{'not (' + cons_expr + ')' if (negated and cons_expr) else (cons_expr or '<expr>')}"
+                            ),
+                        )
+                    )
+            except ExprEvalError as exc:
+                sym.attributes["constraint_status"] = "error"
+                sym.attributes["asserted"] = asserted
+                sym.attributes["error"] = str(exc)
+                if cons_expr:
+                    sym.attributes["expression"] = cons_expr
+                constraint_results.append(
+                    {
+                        "id": sym.id,
+                        "qualified_name": sym.qualified_name,
+                        "name": sym.name,
+                        "asserted": asserted,
+                        "negated": negated,
+                        "status": "error",
+                        "expression": cons_expr,
+                        "error": str(exc),
+                        "span": sym.node.span.to_dict(),
+                    }
+                )
+                semantic_diags.append(
+                    SemanticDiagnostic(
+                        code="SYS-011",
+                        severity="error",
+                        file=sym.node.span.file,
+                        line=sym.node.span.line,
+                        col=sym.node.span.col,
+                        element_id=sym.id,
+                        message=f"Constraint '{sym.qualified_name}' evaluation error: {exc}",
+                    )
+                )
 
     def _first_span(node: SysMLNode, key: str) -> Span | None:
         spans = node.ref_spans.get(key)
@@ -965,6 +1409,8 @@ def resolve_files(sources: list[tuple[str, str]]) -> ResolvedModel:
         links=links,
         references=references,
         source_texts=source_texts,
+        calc_results=calc_results,
+        constraint_results=constraint_results,
     )
 
 
@@ -1067,12 +1513,22 @@ def project_to_ir(
                 if sym.kind == "item"
                 else "KerML:DataType"
             )
+        elif sym.kind == "calc":
+            cat = "calculation"
+            nature = "UNSET"
+            sysml_type = f"SysML:Calc{'Definition' if sym.is_definition else 'Usage'}"
+        elif sym.kind == "constraint":
+            cat = "constraint"
+            nature = "UNSET"
+            sysml_type = f"SysML:Constraint{'Definition' if sym.is_definition else 'Usage'}"
         else:
             continue
 
         attrs = dict(sym.attributes)
         if sym.units:
             attrs["_units"] = dict(sym.units)
+        if sym.expressions:
+            attrs["_expressions"] = dict(sym.expressions)
         if sym.node.short_name:
             attrs["short_name"] = sym.node.short_name
         if sym.node.doc:

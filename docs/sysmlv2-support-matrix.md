@@ -21,8 +21,9 @@
 | `use case def` / `use case`, `actor`, `subject`, `include use case` | **Supported** | Projected into SEH Capability viewpoints |
 | `@seh::id { value = "..."; }` explicit identity annotation | **Supported** | Duplicate `@seh::id` and duplicate qualified names rejected (`SYS-008`) |
 | Unrestricted `'quoted identifiers'`, `//` and `/* ... */` comments | **Supported** | Preserved across surgical CST writes |
-| `constraint`, `calc`, `view`/`viewpoint`, `verification`, `metadata def` | **Partial** | Parsed into CST nodes; expressions/evaluations are not executed |
-| Full OMG KerML expression language, `analysis`, `case`, `variant`/`variation` tables, `filter`, `render`, `expose` | **Unsupported** | Planned for future milestones; not evaluated |
+| `calc def` / `calc`, `constraint def` / `constraint`, `assert [not] constraint`, `require constraint`, `return`, `in`/`out` params | **Supported** | Safe, deterministic, unit-aware KerML numeric/boolean expression evaluation (`kerml_expr.py`); violations emit `SYS-010`, evaluation/unit errors emit `SYS-011` |
+| `view`/`viewpoint`, `verification`, `metadata def` | **Partial** | Parsed into CST nodes; not executed |
+| Higher-order KerML collections/lambdas (`select`, `collect`), `analysis`, `case`, `variant`/`variation` tables, `filter`, `render`, `expose` | **Unsupported** | Planned for future milestones; not evaluated |
 
 ---
 
@@ -35,7 +36,8 @@
 | KerML specialization (`:>`) & redefinition (`:>>`) inheritance + cycle detection | **Supported** | Transitive attribute, unit, hardware-node, and port inheritance; `:>>` overrides parent defaults; circular specialization hierarchies emit `SYS-009`; subtype-aware `FED-002` boundary checks |
 | Duplicate qualified name & duplicate `@seh::id` collision detection | **Supported** | Emits `SYS-008` with both colliding source spans; never overwrites |
 | OMG Standard Libraries (`ScalarValues`, `ISQ`, `SI`, `Quantities`) & SI/ISQ dimensional algebra (`kerml_units.py`) | **Supported (Clean-Room)** | Recognizes standard KerML/SysML v2 library namespaces & scalar/ISQ types without false `SYS-002`; exact integer-vector SI/ISQ dimensional algebra supports base, prefixed, and compound derived units (`mW*h -> mWh`, `W*s -> J`, `KiB/s -> kbps`, `mA*V -> mW`, `MHz -> Hz`); full OMG `.kerml` library execution is **not** loaded |
-| Independent OMG SysML 2.0 / KerML native validator | **Not Run** | SEH's `SYS-001..SYS-009` linter is a deterministic static check, **not** an OMG conformance certification |
+| Safe KerML parametric expression, `calc`, and `assert constraint` evaluation (`kerml_expr.py`) | **Supported (Clean-Room)** | Pure recursive-descent evaluator (no `eval()`/`exec()`), SI/ISQ dimensional arithmetic (`1.2 [ms] + 500 [us]`, `1.8 [V] * 10 [mA]`), `calc def` calls, inherited template expressions, `SYS-010` constraint violation & `SYS-011` eval error rules, wired directly into `federation_budgets.py` (`FB-011`) |
+| Independent OMG SysML 2.0 / KerML native validator | **Not Run** | SEH's `SYS-001..SYS-011` linter is a deterministic static check, **not** an OMG conformance certification |
 
 ---
 

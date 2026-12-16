@@ -106,8 +106,8 @@ class ParseResult:
     diagnostics: list[SyntaxDiagnostic]
 
 
-_TWO_CHAR_OPS = frozenset({"::", ":>", "..", "->", "!=", "<=", ">=", "=="})
-_SINGLE_CHAR_OPS = frozenset("{}()[];:,.=@#*<>~+-/^%")
+_TWO_CHAR_OPS = frozenset({"::", ":>", "..", "->", "!=", "<=", ">=", "==", "**", "&&", "||"})
+_SINGLE_CHAR_OPS = frozenset("{}()[];:,.=@#*<>~+-/^%?!&|")
 
 _PREFIX_MODIFIERS = frozenset(
     {
@@ -316,10 +316,17 @@ def tokenize(text: str, filename: str = "<memory>") -> tuple[list[Token], list[S
 
 
 class _Parser:
-    def __init__(self, tokens: list[Token], filename: str, diagnostics: list[SyntaxDiagnostic]) -> None:
+    def __init__(
+        self,
+        tokens: list[Token],
+        filename: str,
+        diagnostics: list[SyntaxDiagnostic],
+        source_text: str = "",
+    ) -> None:
         self.tokens = tokens
         self.filename = filename
         self.diagnostics = diagnostics
+        self.source_text = source_text
         self.pos = 0
 
     def _skip_comments(self) -> None:
@@ -443,31 +450,73 @@ class _Parser:
             self.error(self.peek(), "Expected ']' closing multiplicity or unit")
         return "".join(parts)
 
-    def parse_value_and_unit(self) -> tuple[Any, str | None]:
-        """Parse literal/expression value after ``=`` and optional ``[unit]``."""
-        tok = self.peek()
-        val: Any
-        if tok.kind == "NUMBER":
-            raw = self.next().value
-            val = float(raw) if ("." in raw or "e" in raw or "E" in raw) else int(raw)
-        elif tok.kind == "STRING":
-            val = self.next().value
-        elif tok.kind == "IDENT" and tok.value in ("true", "false"):
-            val = self.next().value == "true"
+    def _consume_expr_tokens(self) -> tuple[str, Token, Token]:
+        """Consume a balanced KerML/SysML expression up to top-level ``;``, ``{``, or ``}``."""
+        first_tok = self.peek()
+        last_tok = first_tok
+        paren_depth = 0
+        bracket_depth = 0
+        parts: list[str] = []
+        while self.peek().kind != "EOF":
+            tok = self.peek()
+            if tok.kind == "OP" and paren_depth == 0 and bracket_depth == 0 and tok.value in (";", "{", "}"):
+                break
+            consumed = self.next()
+            last_tok = consumed
+            if consumed.kind == "OP":
+                if consumed.value == "(":
+                    paren_depth += 1
+                elif consumed.value == ")" and paren_depth > 0:
+                    paren_depth -= 1
+                elif consumed.value == "[":
+                    bracket_depth += 1
+                elif consumed.value == "]" and bracket_depth > 0:
+                    bracket_depth -= 1
+            parts.append(consumed.value)
+        if self.source_text and last_tok.end >= first_tok.start:
+            raw_expr = self.source_text[first_tok.start : last_tok.end].strip()
         else:
-            buf: list[str] = []
-            while self.peek().kind != "EOF" and not (
-                self.peek().kind == "OP" and self.peek().value in (";", "{", "}", "[")
-            ):
-                buf.append(self.next().value)
-            val = " ".join(buf).strip()
+            raw_expr = " ".join(parts).strip()
+        return raw_expr, first_tok, last_tok
 
-        unit: str | None = None
-        if self.peek().kind == "OP" and self.peek().value == "[":
-            unit = self.parse_multiplicity()
-        return val, unit
+    def parse_value_and_unit(self) -> tuple[Any, str | None, bool]:
+        """Parse literal or KerML expression after ``=``; returns ``(value, unit, is_expression)``."""
+        tok = self.peek()
+        nxt = self.peek(1)
+        is_end = lambda t: t.kind == "EOF" or (t.kind == "OP" and t.value in (";", "{", "}"))
 
-    def parse_block_or_semi(self) -> tuple[list[SysMLNode], str, Token, int | None, int | None]:
+        # Simple numeric literal with optional `[unit]` immediately followed by terminator
+        if tok.kind == "NUMBER":
+            if is_end(nxt):
+                raw = self.next().value
+                val: Any = float(raw) if ("." in raw or "e" in raw or "E" in raw) else int(raw)
+                return val, None, False
+            if nxt.kind == "OP" and nxt.value == "[":
+                saved_pos = self.pos
+                raw = self.next().value
+                unit = self.parse_multiplicity()
+                if is_end(self.peek()):
+                    val = float(raw) if ("." in raw or "e" in raw or "E" in raw) else int(raw)
+                    return val, unit, False
+                self.pos = saved_pos
+
+        # Simple string literal immediately followed by terminator
+        if tok.kind == "STRING" and is_end(nxt):
+            return self.next().value, None, False
+
+        # Simple boolean literal immediately followed by terminator
+        if tok.kind == "IDENT" and tok.value in ("true", "false") and is_end(nxt):
+            return self.next().value == "true", None, False
+
+        # Compound expression (e.g. `1.2 [ms] + 500 [us]`, `v * i`, `CalcPower(v = 1.8, i = 5)`)
+        raw_expr, _, _ = self._consume_expr_tokens()
+        return raw_expr, None, True
+
+    def parse_block_or_semi(
+        self,
+        *,
+        allow_result_expr: bool = False,
+    ) -> tuple[list[SysMLNode], str, Token, int | None, int | None]:
         """Parse either ``;`` or ``{ ... }``, returning children, doc text, end token, and body offsets."""
         if self.peek().kind == "OP" and self.peek().value == ";":
             end_tok = self.next()
@@ -483,7 +532,7 @@ class _Parser:
                     if doc_text:
                         docs.append(doc_text)
                     continue
-                child = self.parse_statement()
+                child = self.parse_statement(allow_result_expr=allow_result_expr)
                 if child is not None:
                     children.append(child)
             if self.peek().kind == "OP" and self.peek().value == "}":
@@ -529,7 +578,7 @@ class _Parser:
                 nodes.append(node)
         return nodes
 
-    def parse_statement(self) -> SysMLNode | None:
+    def parse_statement(self, *, allow_result_expr: bool = False) -> SysMLNode | None:
         start_tok = self.peek()
         if start_tok.kind == "EOF":
             return None
@@ -548,6 +597,7 @@ class _Parser:
                 children=children,
             )
 
+        saved_start_pos = self.pos
         tags: list[str] = []
         modifiers: list[str] = []
         direction: str | None = None
@@ -570,11 +620,46 @@ class _Parser:
 
         kw_tok = self.peek()
         if kw_tok.kind != "IDENT":
+            if allow_result_expr:
+                self.pos = saved_start_pos
+                return self._parse_result_expr()
             self.error(kw_tok, f"Unexpected token '{kw_tok.value or kw_tok.kind}' at statement start")
             self._recover()
             return None
         kw = kw_tok.value
 
+        # `assert [not] constraint ...`, `require constraint ...`, `assume constraint ...`
+        if kw in ("assert", "require", "assume"):
+            mod = self.next().value
+            modifiers.append(mod)
+            if mod == "assert" and self.match_kw("not"):
+                modifiers.append("not")
+            if self.peek().kind == "IDENT" and self.peek().value == "constraint":
+                return self._parse_element(start_tok, "constraint", modifiers, tags, direction)
+            # `assert not? <expr>;` inside a requirement/block
+            expr_str, first_t, last_t = self._consume_expr_tokens()
+            end_tok = self.next() if (self.peek().kind == "OP" and self.peek().value == ";") else last_t
+            return SysMLNode(
+                kind="constraint",
+                name="",
+                modifiers=modifiers,
+                tags=tags,
+                span=self._make_span(start_tok, end_tok),
+                value=expr_str,
+                props={"is_expression": True},
+                children=[
+                    SysMLNode(
+                        kind="result_expr",
+                        name="",
+                        span=self._make_span(first_t, last_t),
+                        value=expr_str,
+                        props={"is_expression": True},
+                    )
+                ],
+            )
+
+        if kw == "return":
+            return self._parse_return_expr(start_tok, modifiers, tags)
         if kw == "package":
             return self._parse_package(start_tok, modifiers, tags)
         if kw == "import":
@@ -607,11 +692,15 @@ class _Parser:
         if kw in _DEF_KINDS:
             return self._parse_element(start_tok, kw, modifiers, tags, direction)
 
+        # Parameter declaration with direction (`in v : Real;`, `in total_ms = a + b;`, `out p : Real;`)
+        if direction is not None:
+            return self._parse_param(start_tok, modifiers, tags, direction)
+
         # Simple assignment inside metadata/attribute body (e.g. `value = "uuid-123";`)
         if self.peek(1).kind == "OP" and self.peek(1).value == "=":
             attr_tok = self.next()
             self.next()  # '='
-            val, unit = self.parse_value_and_unit()
+            val, unit, is_expr = self.parse_value_and_unit()
             end_tok = self.next() if (self.peek().kind == "OP" and self.peek().value == ";") else self.peek()
             return SysMLNode(
                 kind="assignment",
@@ -620,11 +709,118 @@ class _Parser:
                 span=self._make_span(start_tok, end_tok),
                 value=val,
                 unit=unit,
+                props={"is_expression": is_expr} if is_expr else {},
             )
+
+        # Result expression inside a `calc` or `constraint` block (e.g. `total_ms <= limit_ms`)
+        if allow_result_expr:
+            self.pos = saved_start_pos
+            return self._parse_result_expr()
 
         self.error(kw_tok, f"Unsupported or unexpected statement starting with '{kw}'")
         self._recover()
         return None
+
+    def _parse_result_expr(self) -> SysMLNode:
+        expr_str, first_t, last_t = self._consume_expr_tokens()
+        end_tok = self.next() if (self.peek().kind == "OP" and self.peek().value == ";") else last_t
+        return SysMLNode(
+            kind="result_expr",
+            name="",
+            span=self._make_span(first_t, end_tok),
+            value=expr_str,
+            props={"is_expression": True},
+        )
+
+    def _parse_param(
+        self,
+        start_tok: Token,
+        modifiers: list[str],
+        tags: list[str],
+        direction: str,
+    ) -> SysMLNode:
+        name_tok = self.next()
+        name = name_tok.value
+        name_span = self._tok_span(name_tok)
+        typed_by, specializes, redefines, conjugated, ref_spans = self._parse_type_clauses()
+        val: Any = None
+        unit: str | None = None
+        is_expr = False
+        if self.match_op("="):
+            val, unit, is_expr = self.parse_value_and_unit()
+        children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
+        return SysMLNode(
+            kind="param",
+            name=name,
+            name_span=name_span,
+            direction=direction,
+            modifiers=modifiers,
+            tags=tags,
+            typed_by=typed_by,
+            specializes=specializes,
+            redefines=redefines,
+            conjugated=conjugated,
+            value=val,
+            unit=unit,
+            span=self._make_span(start_tok, end_tok, bstart, bend),
+            doc=doc,
+            props={"is_expression": is_expr} if is_expr else {},
+            ref_spans=ref_spans,
+            children=children,
+        )
+
+    def _parse_return_expr(self, start_tok: Token, modifiers: list[str], tags: list[str]) -> SysMLNode:
+        self.next()  # 'return'
+        # Form 1: `return <name> [: Type] [= <expr>];`
+        # Form 2: `return : <Type> = <expr>;`
+        # Form 3: `return <expr>;`
+        name = ""
+        name_span: Span | None = None
+        typed_by: list[str] = []
+        specializes: list[str] = []
+        redefines: list[str] = []
+        conjugated = False
+        ref_spans: dict[str, list[Span]] = {}
+        val: Any = None
+        unit: str | None = None
+        is_expr = False
+
+        t0 = self.peek()
+        t1 = self.peek(1)
+        if t0.kind == "OP" and t0.value == ":":
+            typed_by, specializes, redefines, conjugated, ref_spans = self._parse_type_clauses()
+            if self.match_op("="):
+                val, unit, is_expr = self.parse_value_and_unit()
+        elif t0.kind in ("IDENT", "QUOTED_IDENT") and (
+            (t1.kind == "OP" and t1.value in (":", ":>", ":>>", "=", ";"))
+            or (t1.kind == "IDENT" and t1.value in ("typed", "specializes", "redefines"))
+        ):
+            ntok = self.next()
+            name = ntok.value
+            name_span = self._tok_span(ntok)
+            typed_by, specializes, redefines, conjugated, ref_spans = self._parse_type_clauses()
+            if self.match_op("="):
+                val, unit, is_expr = self.parse_value_and_unit()
+        else:
+            val, unit, is_expr = self.parse_value_and_unit()
+
+        end_tok = self.next() if (self.peek().kind == "OP" and self.peek().value == ";") else self.peek()
+        return SysMLNode(
+            kind="return_expr",
+            name=name,
+            name_span=name_span,
+            modifiers=modifiers,
+            tags=tags,
+            typed_by=typed_by,
+            specializes=specializes,
+            redefines=redefines,
+            conjugated=conjugated,
+            value=val,
+            unit=unit,
+            span=self._make_span(start_tok, end_tok),
+            props={"is_expression": is_expr} if is_expr else {},
+            ref_spans=ref_spans,
+        )
 
     def _parse_package(self, start_tok: Token, modifiers: list[str], tags: list[str]) -> SysMLNode:
         self.next()  # 'package'
@@ -1042,10 +1238,15 @@ class _Parser:
 
         val: Any = None
         unit: str | None = None
+        is_expr = False
         if self.match_op("="):
-            val, unit = self.parse_value_and_unit()
+            val, unit, is_expr = self.parse_value_and_unit()
+            if is_expr:
+                props["is_expression"] = True
 
-        children, doc, end_tok, bstart, bend = self.parse_block_or_semi()
+        children, doc, end_tok, bstart, bend = self.parse_block_or_semi(
+            allow_result_expr=kind in ("calc", "constraint", "expr", "function")
+        )
         inferred_name = name or (short or (redefines[0].rsplit("::", 1)[-1] if redefines else ""))
         return SysMLNode(
             kind=kind,
@@ -1073,8 +1274,8 @@ class _Parser:
 
 
 def parse_text(text: str, filename: str = "<memory>") -> ParseResult:
-    """Parse SysML v2 textual notation into a span-tracked CST."""
+    """Parse SysML v2 / KerML textual notation into a span-tracked CST."""
     tokens, diags = tokenize(text, filename)
-    parser = _Parser(tokens, filename, diags)
+    parser = _Parser(tokens, filename, diags, source_text=text)
     nodes = parser.parse_file()
     return ParseResult(file=filename, nodes=nodes, diagnostics=diags)
