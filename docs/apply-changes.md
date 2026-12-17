@@ -5,9 +5,14 @@ Extended 2026-10-23 using the existing py-capellambse 0.8.1 installation. Operat
 | Operation | OA | SA | LA | PA |
 |---|---|---|---|---|
 | `add_function` | Child operational activity | Child system function | Child logical function | Child physical function |
-| `add_component` | Entity/actor | System component/actor | Logical component/actor | Physical component/actor |
-| `allocate_function` | Entity to leaf activity | Component to leaf function | Component to leaf function | BEHAVIOR component to leaf function |
+| `add_component` | Entity/actor | System component/actor | Logical component/actor | Physical component/actor (`BEHAVIOR`/`NODE`) |
+| `allocate_function` | Entity to leaf activity | Component to leaf function | Component to leaf function | `BEHAVIOR` component to leaf function |
 | `add_exchange` | Direct activity interaction | Function ports and exchange | Function ports and exchange | Function ports and exchange |
+| `add_exchange_item` | ExchangeItem & link | ExchangeItem & link | ExchangeItem & link | ExchangeItem & link |
+| `add_realization` | *(Realized target)* | SA -> OA function | LA -> SA function | PA -> LA function & component |
+| `deploy_component` / `move_deployment` | — | — | — | Deploy/relocate `BEHAVIOR` on `NODE` |
+| `add_physical_link` | — | — | — | PhysicalLink + 2 PhysicalPorts between `NODE`s |
+| `rename_function` / `split_leaf` | Rename only | Rename or 2-child leaf split | Rename or 2-child leaf split | Rename or 2-child `BEHAVIOR` leaf split |
 
 Component parents may be components/entities or their layer's component/entity package. `is_actor` is an optional boolean. PA component creation requires explicit `nature`: `BEHAVIOR` or `NODE`. NODE components cannot receive function allocations. PA children use `owned_components`; OA allocations use entity `activities`. The installed library's PA child-function accessor has an incorrect component declaration, so SEH uses the library's base function containment descriptor with an explicit PhysicalFunction type. No native XML patching or global library monkeypatch is used.
 
@@ -45,7 +50,7 @@ Operations run in listed order. Refer to a newly created object with `@OP-ID`. E
 The entire proposal runs in a temporary staging bundle. Any operation, save, reload, or preservation failure prevents publication. Only complete outputs are renamed into the destination. All existing model records must retain their attributes, references, text, parent and relative sibling order. Positional offsets due solely to inserting children are allowed and reported. AIRD, AFM, images and other non-semantic resources must remain byte-identical.
 
 ## Limits
-This is additive experimental modeling. Semantic equivalence, native validation, full Arcadia allocation rules, model licensing, and human engineering acceptance are separate checks. Candidate trace links do not claim requirement satisfaction. No automatic AIRD representation authoring occurs. Save manual edits before using them as source context. Full conflict/concurrency control and accepted baseline adoption remain later work.
+This is bounded experimental modeling. Semantic equivalence, native validation, full Arcadia allocation rules, model licensing, and human engineering acceptance are separate checks. Candidate trace links do not claim requirement satisfaction. `apply-change` does not mutate AIRD files (editable diagram creation/extension runs through the separate [native diagrams](native-diagrams.md) `seh plan-diagrams` workflow). Save manual edits before using them as source context. Full conflict/concurrency control and accepted baseline adoption remain later work.
 
 ## Verification on 2026-10-23
 All 40 tests pass. New integration tests cover real IFE function/component/exchange/allocation persistence, exact retry and conflicting retry handling, stale input, complete checkpoint restoration, late verification failure with no published partial output, duplicate rejection, and preservation of a deliberate model-description edit. The eight reference file hashes still match. CLI retry returns `already_applied`; pip check reports no broken requirements.

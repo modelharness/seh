@@ -3,7 +3,7 @@
 Implemented 2026-10-23. Codex uses the existing SEH CLI from VS Code; no embedded LLM SDK, paid API calls, Pi dependency or hidden autonomous approval loop is introduced.
 
 ## Repeatable tasks
-The four files in `workflows/` cover inspection, clarification/proposals, application/review and result explanations. AGENTS.md directs Codex to these tasks and establishes evidence/approval rules. Example user prompt:
+The six files in `workflows/` (`inspect.md`, `clarify-and-propose.md`, `apply-and-review.md`, `explain-results.md`, `needs-to-architecture.md`, and `refactor-and-verify.md`) cover inspection, elicitation, clarification/proposals, application/review, refactoring, and result explanations. AGENTS.md directs Codex to these tasks and establishes evidence/approval rules. Example user prompt:
 
 > Read workflows/clarify-and-propose.md. Prepare a logical refinement for REQ-001 using needs/generic-system.json. Explain assumptions and placement choices before any accepted baseline.
 
@@ -23,7 +23,7 @@ Run names and new destinations must be unique. Add `--workcopy NAME` to use curr
 
 Each run stores frozen request/evidence/proposal inputs and their hashes, timestamps, input model digest, library/tool versions, ordered tool outcomes, application receipt digest when applicable, and `explanation.md`. Failure stops subsequent steps, records the failing tool and returns exit code 1. A failed run never becomes successful through a review. New runs never overwrite previous run directories.
 
-`explanation.md` is a deterministic template grounded in recorded results, not a claim that a second model verified correctness. It reports created IDs, requirements and pending review. `show-run` verifies frozen input hashes and reviewed-record digests. These checks detect ordinary modifications; they are not a signed/tamper-proof audit system.
+`explanation.md` is a deterministic template grounded in recorded results, not a claim that a second model verified correctness. It reports created IDs, requirements and pending review. `show-run` verifies frozen input hashes and reviewed-record digests. For tamper-evident hash chaining across runs and optional detached OpenSSH `SSHSIG` cryptographic signing (`--sign-key`, `seh verify-audit-chain`), see [enterprise governance](enterprise-governance.md).
 
 ## Human review
 Only execute these commands for an explicit human review instruction:
@@ -33,12 +33,12 @@ seh review-run generic-experiment --reviewer "Engineer name" --outcome approved_
 seh show-run generic-experiment
 ```
 
-Outcomes are `approved_experiment`, `changes_requested`, `rejected`, and `accepted_baseline`. Reviews are separate append-only JSON events; the initial run and pending review fields are preserved as historical facts. The latest event is returned by show-run. Caller identity and review assertions are not authenticated by SEH.
+Outcomes are `approved_experiment`, `changes_requested`, `rejected`, and `accepted_baseline`. Reviews are separate append-only JSON events; the initial run and pending review fields are preserved as historical facts. The latest event is returned by `show-run`. Unsigned reviews are caller-supplied attestations; pass `--sign-key` and verify with `seh verify-audit-chain --allowed-signers ... --require-signatures` when cryptographic reviewer authentication is required (see [enterprise governance](enterprise-governance.md)).
 
 Baseline acceptance additionally requires an applied unchanged output, accepted evidence records and `--native-report RELATIVE_PATH` identifying a stored native-validation report. SEH checks the [bound comparison](engineering-checks.md) against model revisions, raw findings and available logs. Baseline acceptance requires zero remaining errors and no detected disabled constraints. Other attachments remain unverified. Do not call a dummy file validation evidence. A draft experiment cannot be promoted by overriding these checks. Baseline tagging/publication is not performed by review-run.
 
 ## Demonstration and limits
-The example `runs/m5-playback-feedback/` records this session's real CLI checks/application with human review pending. Output is `work/ife-m5-feedback/project/`. It keeps explicit source-to-need-to-requirement evidence and operation-to-model links; allocation/exchange/state/threshold review remains pending. No human review is fabricated. Native Capella opening/validation and accepted engineering baseline are outstanding manual steps.
+The historical M5 IFE experiment (`runs/m5-playback-feedback/`, `work/ife-m5-feedback/project/`) demonstrated the workflow with human review pending; for the tracked starter project, run the `Generic System` commands above or `python scripts/demo.py`. Keep explicit source-to-need-to-requirement evidence and operation-to-model links; never fabricate human reviews. Native Capella opening/validation and accepted engineering baseline remain explicit review steps.
 
 Run records contain project context and should be reviewed before publication. Their directory is intended for version control in M7; model workcopies remain ignored. There are no network calls in workflow execution or required tests.
 

@@ -2,11 +2,21 @@
 
 Run from the repository root after [environment setup](environment.md). All examples use fresh output names. The [Codex workflow](../workflows/refactor-and-verify.md) separates evidence, candidate decisions and engineering review.
 
+## Automated quality, co-design, federation & trade checks
+
+Alongside behavioral inspection and native Capella comparison below, SEH provides deterministic engineering checks across both Capella and experimental SysML v2 models:
+
+- `seh lint --records needs/generic-system.json --format text|json|markdown|sarif` — 16 Arcadia quality rules (`ARC-*`) or SysML v2 / federation rules (`SYS-*`, `FED-*`) with a 0–100 Health Scorecard.
+- `seh codesign --study decisions/generic-system-resources.json` — graph-bound PA node utilization, physical link bandwidth, and real-time latency chain rollups (add `--mapping` for federated Capella + SysML v2 rollups).
+- `seh compare-alternatives --records needs/generic-system.json --proposal a=proposals/a.json --proposal b=proposals/b.json` — ephemeral multi-proposal comparison without mutating the project.
+- `seh federated-impact` — bidirectional Capella + SysML v2 witness-path impact and product-variant breakdown.
+- `seh variant-trade` — Phase F constraint-aware variant trade studies, Pareto frontier, and deterministic sensitivity sweeps (see [specifications-and-trade-studies.md](specifications-and-trade-studies.md)).
+
 ## Inspect behavior
 
 ```powershell
 $seh = ".\.venv\Scripts\seh.exe"
-& $seh explore --records needs/ife-playback-feedback.json --output reports/behavior
+& $seh explore --records needs/generic-system.json --output reports/behavior
 ```
 
 Open `reports/behavior/index.html` locally. All views are report artifacts. The AIRD file remains unchanged.
@@ -58,8 +68,8 @@ For the following command, supply the observed test data, the exact criterion ID
 
 ```powershell
 $plan = Get-Content -Raw reports/behavior/verification-plan.json | ConvertFrom-Json
-& $seh record-test --records needs/ife-playback-feedback.json --requirement REQ-001 --criterion-id $criterionId --model-digest $plan.model_digest --evidence-digest $plan.evidence_digest --test-id $testId --method $method --status $status --observed $observation --executed-at $timestamp --artifact $evidenceFile --output verification/result.json
-& $seh explore --records needs/ife-playback-feedback.json --results verification/result.json --require-verified --output reports/verified-view
+& $seh record-test --records needs/generic-system.json --requirement REQ-001 --criterion-id $criterionId --model-digest $plan.model_digest --evidence-digest $plan.evidence_digest --test-id $testId --method $method --status $status --observed $observation --executed-at $timestamp --artifact $evidenceFile --output verification/result.json
+& $seh explore --records needs/generic-system.json --results verification/result.json --require-verified --output reports/verified-view
 ```
 
 Use the same `--workcopy` throughout when testing a saved variant. Add `--scenario UUID` for an explicitly associated native scenario. `record-test` validates and records a supplied observation. It does not run a simulator, infer success from a test log or sign the observation. Keep project integrity checks and native validation separate from behavioral results.

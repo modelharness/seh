@@ -6,7 +6,7 @@ Trace stakeholder needs through **Operational Analysis, System Analysis, Logical
 
 ![Generic System physical architecture showing behavior components, hardware nodes and physical links](docs/assets/generic-system-pab.svg)
 
-An engineer or AI agent supplies a structured proposal. SEH checks explicit requirement and model IDs, applies supported operations to a copy with `py-capellambse`, reloads it and records the results. The engineer reviews the change and decides whether to update the working project. SEH ships with **Arcadia / Eclipse Capella 7.1.0** as its first complete backend, with a **SysML v2** backend on the roadmap sharing the same evidence, linting, co-design, MCP and Explorer engine.
+An engineer or AI agent supplies a structured proposal. SEH checks explicit requirement and model IDs, applies supported operations to an isolated copy, reloads it and records the results. The engineer reviews the change and decides whether to update the working project. SEH ships with **Arcadia / Eclipse Capella 7.1.0** as its primary complete backend and an **experimental OMG SysML v2 / KerML backend** (including `seh lsp`, Eclipse SysON REST bridge, clean-room SI/ISQ & `calc`/`constraint` evaluation, and **Arcadia + SysML v2 federation**), sharing the same evidence, linting, co-design, Pareto/sweep trade-study, MCP, and Explorer engine. Independent OMG SysML v2 semantic validation and standard-library execution remain on the roadmap.
 
 ## Quickstart
 
@@ -35,7 +35,7 @@ Open the printed `index.html` path in a browser. The first run writes to `work/d
 1. In **Graph**, follow `REQ-001` across the four Arcadia layers. All three starter requirements have complete paths.
 2. In **Diff**, find the proposed addition of **Logical Function 4**. Compare its parent with the UUID in the [draft proposal](proposals/generic-system-proposal.json).
 3. In **Quality** and **Co-design**, inspect the 16-rule Arcadia Health Scorecard (`seh lint --records needs/generic-system.json`) and graph-bound PA node/link/latency margins (`seh codesign --study decisions/generic-system-resources.json`).
-4. In **Budgets** and **Trade study**, compare the three candidate designs using the illustrative power, cost and timing assumptions.
+4. In **Budgets** and **Trade study**, compare candidate designs across weight profiles, inspect the interactive **Pareto frontier** and deterministic sensitivity sweeps (`seh variant-trade`), and filter by `Max` / `Min` limits.
 5. In **Review**, inspect open questions and export a review packet. The recorded application is in `runs/demo/explanation.md` inside the demo directory.
 
 The demo also exports `reports/icd/ICD.md`, `reports/icd/interfaces.csv` and `reports/requirements.reqif`. The starter has eight editable diagrams. Its recorded Capella 7.1.0 validation found zero errors and 34 warnings. A separate native comparison of the demo candidate found zero errors and 36 warnings. Logical Function 4 still needs a component allocation and a physical realization. The demo itself runs local structural checks. Behavioral verification and engineering approval require separate evidence. [Starter validation record](config/publication.json)
@@ -59,9 +59,9 @@ Activate the virtual environment to use the `seh` and `seh-mcp` commands directl
 | Run automated Arcadia quality rules (`seh lint`) | [Engineering checks](docs/engineering-checks.md) (`--format text\|json\|markdown\|sarif`) |
 | Evaluate PA node, link & latency margins (`seh codesign`) | [Physical deployment](docs/physical-deployment.md) (`--study decisions/generic-system-resources.json`) |
 | Compare native validation results or generate editable diagrams | [Engineering checks](docs/engineering-checks.md) and [diagram automation](docs/native-diagrams.md) |
-| Generate specifications or exchange requirements | [Specifications and trade studies](docs/specifications-and-trade-studies.md) and [report bundles](docs/reporting.md) |
+| Generate specifications, ICDs, ReqIF or Phase F trade studies | [Specifications and trade studies](docs/specifications-and-trade-studies.md) (`seh variant-trade`, `seh generate-icd`, `seh export-reqif`) and [report bundles](docs/reporting.md) |
 | Review the audit chain and optional OpenSSH signatures | [Governance](docs/enterprise-governance.md) |
-| Experimental OMG SysML v2 backend, LSP, SysON bridge & Arcadia+SysML v2 federation | [SysML v2 support & compliance matrix](docs/sysmlv2-support-matrix.md) |
+| Experimental OMG SysML v2 / KerML backend, LSP (`seh lsp`), SysON bridge & Arcadia+SysML v2 federation (`seh federated-impact`) | [SysML v2 support & compliance matrix](docs/sysmlv2-support-matrix.md) |
 
 Save and close a connected Capella project before any external update. SEH keeps full checkpoints and compares saved revisions to protect manual edits. Project evidence and exported reports can contain engineering data. Review them before sharing.
 

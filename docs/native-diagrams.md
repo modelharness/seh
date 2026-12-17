@@ -1,6 +1,8 @@
 # Generate and update editable Capella diagrams
 
-See the [shipped diagram previews](README.md#diagram-previews-generic-system). The playback walkthrough below describes a historical experiment whose generated artifacts were local to the original project.
+SEH supports creating and additively extending eight editable native Capella 7.1.0 diagram types via `seh plan-diagrams` and `tools/native-diagrams`: dataflow diagrams (`OAIB`, `SDFB`, `LDFB`, `PDFB`) and architecture blanks (`OAB`, `SAB`, `LAB`, `PAB`), with deterministic Sugiyama layered auto-layout (`src/seh/layout.py`).
+
+See the [shipped `Generic System` diagram previews](README.md#diagram-previews-generic-system). The playback walkthrough below describes a historical IFE experiment whose generated artifacts were local to that project.
 
 These are local outputs. Use a fresh Capella 7.1.0 workspace because the project retains the name **In-Flight Entertainment System**. Choose **File → Import → General → Existing Projects into Workspace → Select archive file**, select the ZIP and finish. Open the AIRD. Look for **VOD -** under the four architecture layers. The saved diagrams are editable with standard Capella. The extension is only needed to run SEH automation.
 
@@ -36,7 +38,7 @@ $request = 'Create six native playback views for review'
 Get-Content runs/playback-plan/inputs/proposal.json
 ```
 
-Review requirement IDs, diagram titles, root and exchange UUIDs. The optional `nodes` map assigns function UUIDs to integer [x, y] coordinates. The planner resolves the endpoints of every listed exchange from the model and places omitted functions on a grid. Use explicit coordinates for dense flows. The proposal freezes the source revision and evidence.
+Review requirement IDs, diagram titles, kind (`dataflow` or `architecture`), root, and element/exchange UUIDs. The optional `nodes` map assigns function or component UUIDs to integer `[x, y]` coordinates. The planner resolves endpoints from the model and computes Sugiyama layered auto-layout (`src/seh/layout.py`) for omitted positions. Use explicit coordinates for dense custom flows. The proposal freezes the source revision and evidence.
 
 ```powershell
 & $seh run-workflow playback-create --request $request --workcopy vod-final --records runs/playback-plan/inputs/evidence.json --proposal runs/playback-plan/inputs/proposal.json --destination playback-created --allow-draft --capella $capella --open-session

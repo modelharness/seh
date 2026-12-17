@@ -148,3 +148,41 @@ def test_mcp_stdio_framing_and_subprocess(server: SehMcpServer) -> None:
     assert responses[0]["id"] == 1
     assert responses[1]["id"] == 2
     assert len(responses[1]["result"]["tools"]) == 19
+
+
+def test_mcp_prompts_only_reference_registered_tools(server: SehMcpServer) -> None:
+    import re
+
+    tools_resp = server.handle_request({"jsonrpc": "2.0", "id": 20, "method": "tools/list"})
+    assert tools_resp is not None
+    registered = {t["name"] for t in tools_resp["result"]["tools"]}
+
+    prompts_resp = server.handle_request({"jsonrpc": "2.0", "id": 21, "method": "prompts/list"})
+    assert prompts_resp is not None
+    prompts = prompts_resp["result"]["prompts"]
+    assert len(prompts) == 5
+
+    sample_args: dict[str, dict[str, str]] = {
+        "seh_elicit_need": {"need_statement": "Preserve battery life", "source_locator": "interview-1"},
+        "seh_decompose_layer": {"requirement_id": "REQ-001", "target_layer": "LA", "records_path": "needs/generic-system.json"},
+        "seh_compare_alternatives": {
+            "requirement_id": "REQ-001",
+            "records_path": "needs/generic-system.json",
+            "resources_path": "decisions/generic-system-resources.json",
+        },
+        "seh_impact_review": {"model_id": TARGET_UUID, "records_path": "needs/generic-system.json"},
+        "seh_quality_remediation": {
+            "records_path": "needs/generic-system.json",
+            "resources_path": "decisions/generic-system-resources.json",
+        },
+    }
+    for pdef in prompts:
+        pname = pdef["name"]
+        got = server.handle_request(
+            {"jsonrpc": "2.0", "id": 22, "method": "prompts/get", "params": {"name": pname, "arguments": sample_args[pname]}}
+        )
+        assert got is not None and "result" in got
+        text = got["result"]["messages"][0]["content"]["text"]
+        referenced = set(re.findall(r"`(seh_[a-z0-9_]+)`", text))
+        assert referenced, f"Prompt {pname} should reference at least one SEH MCP tool"
+        assert referenced <= registered, f"Prompt {pname} references unknown tools: {sorted(referenced - registered)}"

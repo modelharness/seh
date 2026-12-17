@@ -21,7 +21,7 @@ Import the ZIP in a separate Capella 7.1.0 workspace under **File > Import > Gen
 
 ## Capacity assumptions
 
-SEH checks the saved configuration against all five limits and verifies that the actual deployment matches the traced component and function set. Estimates apply to the complete device. No per-core scheduling, bus bandwidth, peripheral placement, component-level load measurements or physical fit has been verified.
+SEH checks the saved configuration against all five limits and verifies that the actual deployment matches the traced component and function set. For graph-bound PA node load, physical link bandwidth, and end-to-end latency chain checks on multi-node architectures (and federated Capella + SysML v2 rollups), use `seh codesign --study <resources.json>` (and `--mapping <mapping.json>`). In this historical single-host experiment, estimates applied to the complete device; per-core scheduling, component-level lab measurements, and physical fit remain separate verification tasks.
 
 The example uses 60% DNN and 40% Everyday. MVDR has zero share in this mix but still participates in peak checks. Peak RAM combines 608 KiB resident memory with 256 KiB temporary storage. An 80 mWh usable battery at 4.4 mW average yields 18.18 hours. These numbers come from synthetic assumptions. The native validation comparison recorded zero errors and 67 warnings both before and after deployment. Existing logical realization and configuration-item gaps remain open.
 

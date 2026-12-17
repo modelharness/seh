@@ -4,6 +4,9 @@ All notable changes to SEH are documented in this file.
 
 ## Unreleased
 
+- Added an **experimental OMG SysML v2 / KerML backend** (`seh backends`, `seh lsp` LSP 3.17 server, `seh syson-projects/pull/diff/push` capability-gated Eclipse SysON bridge, multi-file & `.kpar` archive resolution, clean-room SI/ISQ dimensional algebra, `:>`/`:>>` specialization/redefinition inheritance, safe zero-`eval` `calc` & `assert constraint` evaluation, and expression-safe `rename_element` / `set_attribute` edits).
+- Added **Arcadia + SysML v2 federation** (`seh codesign --mapping`, `seh federated-impact`, `seh explore --mapping`, `FED-001..FED-008` subtype-aware boundary-contract quarantine, `FB-001..FB-011` cross-boundary budget reconciliation, bidirectional witness-path impact, and the Explorer **Federation** tab).
+- Added **Phase F constraint-aware variant trade studies** (`seh variant-trade`, hard feasibility & scoped federated/external-validation gating before scoring, exact Pareto frontier computation, interactive Pareto SVG plot with numeric axis ticks & label collision avoidance, deterministic sensitivity sweeps, order-invariant `replay_digest`, and `trade-report.md`).
 - Added a one-command Generic System walkthrough (`scripts/demo.py`) with a recorded proposal, architecture diff, quality scorecard, HW/SW co-design margins, trade study, ICD and ReqIF export.
 - Added automated 16-rule Arcadia quality linting (`seh lint`, SARIF 2.1.0 / Markdown / JSON output, Explorer **Quality** tab, and `seh_lint_architecture` MCP tool).
 - Added graph-bound HW/SW co-design analysis (`seh codesign`, PA node/link/latency chain rollups, advisory redeployment suggestions, Explorer **Co-design** tab, and `seh_codesign_analyze` MCP tool).

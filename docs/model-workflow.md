@@ -14,4 +14,4 @@
 Accepted Capella project files contain architecture semantics and diagrams. Versioned needs/decision records carry source evidence and rationale. Generated reports are derived artifacts. Proposed links and assumptions must be distinguishable from accepted engineering facts.
 
 ## Failure handling
-Do not retry a partially applied operation blindly. Work on isolated copies, inspect the report, and restore the complete checkpoint where needed. Preserve the last accepted baseline. Implement this lifecycle in M2/M4 before enabling model writes through the assistant.
+Do not retry a partially applied operation blindly. Work on isolated copies, inspect the report, and restore the complete checkpoint where needed (`seh restore-change`). Preserve the last accepted baseline.

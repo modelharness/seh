@@ -109,11 +109,11 @@ Acceptance: specifications reproduce from the baseline; changes are traceable; c
 - Lifecycle: stale proposals, rollback, manual-edit preservation, renamed/deleted targets.
 - Native/manual: project opens, diagrams remain usable, Capella validation findings compared to baseline.
 
-## Deferred
-Pi, multiple AI providers, local inference, SysML v2/SysON adapters, general AIRD authoring beyond the supported interaction and flow diagrams, concurrent multi-user modeling, and general Capella/SysML synchronization.
+## Deferred (remaining roadmap)
+Pi and multi-provider AI routing, local inference, independent external OMG SysML v2 / KerML semantic validation (Phase C) and versioned standard library execution (Phase D), live-server Eclipse SysON verification, general AIRD authoring beyond the 8 supported dataflow & architecture-blank diagrams, concurrent multi-user modeling, and automatic bidirectional Capella/SysML synchronization.
 
-## Decisions still needed during implementation
-Sample redistribution rights; installed Capella availability; exact Python/library versions; first IFE change; GitHub organization/repository and visibility; native CI runner configuration.
+## Historical initial-planning decisions (resolved)
+*Recorded from initial M1 planning (resolved in `config/publication.json`, `requirements.lock.txt`, `THIRD_PARTY_NOTICES.md`, and the milestone logs below):* sample redistribution rights; installed Capella availability; exact Python/library versions; first IFE change; GitHub organization/repository (`modelharness/seh`) and visibility; native CI runner configuration.
 
 ## M2 implementation evidence
 See `docs/model-lifecycle.md`. The real IFE no-op save/reload preserved all file hashes and 5,592 object identities with zero structural differences. Recovery preserves full project resources and never overwrites existing work. Model writes remain isolated; in-place engineering edits are deferred to M4.
@@ -258,6 +258,14 @@ On 2026-12-14, prepared the repository for public Apache-2.0 open-source publica
 ## Public distribution review
 
 A wheel build using the pinned setuptools version exposed a license metadata conflict. Removing the redundant classifier restored the build. The starter walkthrough in `scripts/demo.py` exercised the recorded workflow, Explorer diff, budget and trade checks, ICD and ReqIF outputs. An isolated Capella 7.1.0 Sirius comparison retained zero errors and increased warnings from 34 to 36. The new LA function still needs allocation and PA realization. See `work/demo/reports/native-ci/summary.md` on the validation workstation.
+
+## Quality Linting, HW/SW Co-Design, Alternative Comparison & Experimental SysML v2 Backend
+
+Implemented prior to the cross-backend integrity and KerML milestones:
+- **Arcadia Quality Linter (`src/seh/linter.py`, CLI `seh lint`, Explorer `Quality` tab, MCP `seh_lint_architecture`):** 16 deterministic `ARC-*` rules, 0–100 Health Scorecard (Grades A–F), SARIF 2.1.0 / Markdown / JSON / text output.
+- **Graph-Bound HW/SW Co-Design (`src/seh/codesign.py`, CLI `seh codesign`, Explorer `Co-design` tab, MCP `seh_codesign_analyze`):** PA node compute/RAM/power utilization, physical link bandwidth, real-time latency chain margins, and advisory redeployment hints.
+- **Multi-Alternative Proposal Comparison & MCP Copilot Prompts (`src/seh/alternatives.py`, `src/seh/mcp_server.py`, CLI `seh compare-alternatives`):** Ephemeral comparison of 2+ candidate proposals in isolated workspaces; expanded `seh-mcp` to 19 tools, 5 guided copilot prompts, and 4 resources.
+- **Experimental OMG SysML v2 Backend, LSP & SysON Bridge (`src/seh/backends/sysmlv2/`, CLI `seh backends`, `seh lsp`, `seh syson-projects/pull/diff/push`):** Zero-dependency CST parser, multi-file semantic resolver, LSP 3.17 stdio server, capability-gated Eclipse SysON REST adapter, and compliance matrix (`docs/sysmlv2-support-matrix.md`).
 
 ## Cross-backend integrity gates & federated Capella + SysML v2 review loop (INT-01..INT-03, SYS-11..SYS-13)
 

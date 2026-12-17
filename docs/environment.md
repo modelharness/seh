@@ -17,6 +17,11 @@ The reference manifest lists every project resource and SHA-256 digest. Inspecti
 
 The JSON report includes model IDs, layer roots, type counts, diagram count, viewpoints, filenames, digests, versions and library warnings. Errors go to stderr. A failed inspection returns exit code 1 and invalid command syntax returns 2.
 
+Additional installed console entrypoints and backend helpers:
+- `seh backends` lists registered backends (`capella`, experimental `sysmlv2`) and their capabilities.
+- `seh lsp` starts the zero-dependency SysML v2 Language Server (LSP 3.17 over stdio).
+- `seh-mcp` starts the zero-dependency stdio MCP server (see [docs/mcp-server.md](mcp-server.md)).
+
 ## Optional larger model
 
 The [IFE example](../examples/ife/README.md) provides 5,592 searchable elements and 118 diagrams. The installer checks all eight project files against the pinned sample hashes. Run `seh inspect --project-root examples/ife` after installation.

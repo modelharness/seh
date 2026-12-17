@@ -1,10 +1,12 @@
 # From a product trade study to a Capella decision proposal
 
-This case study uses a local hearing aid project. The paths below illustrate the inputs for a variant-enabled project. For a runnable trade study, use the [Generic System demo](../README.md#quickstart).
+This guide covers turning an eligible configuration from SEH's **Trade study** (`seh variant-trade` / Explorer **Trade study** tab) into a frozen Capella decision proposal (`seh plan-decision`). For runnable examples, see the [Generic System demo](../README.md#quickstart) or the companion [Hearing Aid Product Family showcase](https://github.com/modelharness/seh-examples).
 
-## Review a choice
+## Review a choice (Phase F Pareto, sweeps & limits)
 
-Open **Trade study**, choose a priority profile and adjust weights or required providers. Under **Architecture decision**, select an eligible configuration. The preview shows the physical parent, provider components, affected requirements, planned checks, resource margins and exchanges retained by the variant. Review the alternative even when it ranks first. Write down why this choice is preferable, what was rejected and what still needs measurement. Select **Download draft decision**.
+Run `seh variant-trade` (or open **Trade study** in Explorer) to evaluate candidate product + upgrade-axis configurations. Hard budget limits, required providers, user `Max`/`Min` bounds, and any active federated or external-validation gates exclude infeasible or blocked candidates **before** Pareto evaluation and weighted scoring (`trade-report.json`, `trade-report.md`, and order-invariant `replay_digest`).
+
+In Explorer's **Trade study** tab, choose a priority profile, inspect the **Pareto frontier** plot and **Deterministic sensitivity sweeps**, and adjust scoring weights or `Max`/`Min` limits. Under **Architecture decision**, select an eligible configuration. The preview shows the physical parent, provider components, affected requirements, planned checks, resource margins and exchanges retained by the variant. Review the alternative even when it ranks first. Write down why this choice is preferable, what was rejected and what still needs measurement. Select **Download draft decision**.
 
 The exported selection preserves the original trade study digest, edited preferences, candidate ID, variant digest, parent UUID and rationale. It is a draft. Keep the original study as the `--trade-offs` input. The planner uses the preferences in the selection to recompute eligibility and ranking. A new study or architecture revision requires a new selection.
 
