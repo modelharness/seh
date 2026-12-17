@@ -1,12 +1,12 @@
 # Systems Engineering Harness (SEH)
 
-Trace stakeholder needs through **Operational Analysis, System Analysis, Logical Architecture and Physical Architecture** in Eclipse Capella. Review a proposed model change, inspect its impact on requirements and compare design options in an offline browser.
+Trace stakeholder needs through **Operational Analysis, System Analysis, Logical Architecture and Physical Architecture** in Eclipse Capella — and optionally federate **SysML v2 / KerML** subsystems. Review a proposed model change, inspect its impact on requirements, and compare design options in an offline browser.
 
 [Live Explorer Demo](https://modelharness.github.io/seh/) · [Quickstart](#quickstart) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
 ![Generic System physical architecture showing behavior components, hardware nodes and physical links](docs/assets/generic-system-pab.svg)
 
-An engineer or AI agent supplies a structured proposal. SEH checks explicit requirement and model IDs, applies supported operations to an isolated copy, reloads it and records the results. The engineer reviews the change and decides whether to update the working project. SEH ships with **Arcadia / Eclipse Capella 7.1.0** as its primary complete backend and an **experimental OMG SysML v2 / KerML backend** (including `seh lsp`, Eclipse SysON REST bridge, clean-room SI/ISQ & `calc`/`constraint` evaluation, and **Arcadia + SysML v2 federation**), sharing the same evidence, linting, co-design, Pareto/sweep trade-study, MCP, and Explorer engine. Independent OMG SysML v2 semantic validation and standard-library execution remain on the roadmap.
+An engineer or AI agent supplies a structured proposal. SEH checks explicit requirement and model IDs, applies supported operations to an isolated copy, reloads it and records the results. The engineer reviews the change and decides whether to update the working project. SEH includes a primary **Arcadia / Capella 7.1.0 model backend** (powered by `py-capellambse`; Eclipse Capella itself is a separate download and is only required for desktop diagram editing, native Sirius validation, or editable `.aird` diagram generation) and an **experimental OMG SysML v2 / KerML backend** (including `seh lsp`, Eclipse SysON REST bridge, clean-room SI/ISQ & `calc`/`constraint` evaluation, and **Arcadia + SysML v2 federation**), sharing the same evidence, linting, co-design, Pareto/sweep trade-study, MCP, and Explorer engine. Independent OMG SysML v2 semantic validation and standard-library execution remain on the roadmap.
 
 ## Quickstart
 
